@@ -33,3 +33,7 @@ jobs:
 
       - name: Run tests
         run: go test -race ./... -v
+
+      # The documentation generator sits behind a build tag, so the main run never compiles it.
+      - name: Test CLI documentation generation
+        run: go test -race -tags=docsgen_cli ./tools/docsgen/cmds -v
