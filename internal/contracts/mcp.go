@@ -10,10 +10,10 @@ import (
 
 // MCPHealthMonitor provides a way to interact with the health status of MCP servers.
 type MCPHealthMonitor interface {
-	// Status returns the health status for a single tracked server.
+	// Status returns an independent copy of the health record for a single tracked server.
 	Status(name string) (domain.ServerHealth, error)
 
-	// List returns a copy of all known server health records.
+	// List returns independent copies of all known server health records.
 	List() []domain.ServerHealth
 
 	// Update records a health check for a tracked server.
