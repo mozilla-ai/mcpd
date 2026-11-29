@@ -790,7 +790,8 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 	return nil
 }
 
-// stopMCPServer gracefully stops a single MCP server and removes it from tracking.
+// stopMCPServer gracefully stops a single MCP server and removes it from tracking
+// once the client closes. A timeout leaves the server tracked so its close can be retried.
 func (d *Daemon) stopMCPServer(name string) error {
 	d.logger.Info("Stopping MCP server", "server", name)
 
@@ -798,10 +799,6 @@ func (d *Daemon) stopMCPServer(name string) error {
 	if !ok {
 		return fmt.Errorf("server '%s' not found", name)
 	}
-
-	// Always remove from managers to maintain consistency.
-	d.clientManager.Remove(name)
-	d.healthTracker.Remove(name)
 
 	// Close the client with timeout.
 	if closed := d.closeClientWithTimeout(name, c, d.clientShutdownTimeout); !closed {
@@ -818,6 +815,8 @@ func (d *Daemon) stopMCPServer(name string) error {
 		)
 	}
 
+	d.clientManager.Remove(name)
+	d.healthTracker.Remove(name)
 	d.logger.Info("MCP server stopped successfully", "server", name)
 	return nil
 }

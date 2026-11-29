@@ -41,6 +41,7 @@ type mockMCPClientWithStuckPing struct {
 // mockMCPClientWithBehavior is a test implementation that allows controlling closing behavior
 type mockMCPClientWithBehavior struct {
 	closeDelay  time.Duration
+	closeBlock  <-chan struct{}
 	closeError  error
 	closeCalled bool
 	closedAt    time.Time
@@ -61,6 +62,9 @@ func (m *mockMCPClientWithBehavior) Close() error {
 
 	if m.closeDelay > 0 {
 		time.Sleep(m.closeDelay)
+	}
+	if m.closeBlock != nil {
+		<-m.closeBlock
 	}
 
 	m.mu.Lock()
@@ -1222,6 +1226,7 @@ func TestDaemon_StopMCPServer(t *testing.T) {
 		name           string
 		serverExists   bool
 		clientDelay    time.Duration
+		blockClose     bool
 		timeout        time.Duration
 		expectError    bool
 		expectedErrMsg string
@@ -1242,8 +1247,8 @@ func TestDaemon_StopMCPServer(t *testing.T) {
 		{
 			name:           "timeout during stop",
 			serverExists:   true,
-			clientDelay:    500 * time.Millisecond,
-			timeout:        100 * time.Millisecond,
+			blockClose:     true,
+			timeout:        5 * time.Millisecond,
 			expectError:    true,
 			expectedErrMsg: "failed to stop within timeout",
 		},
@@ -1276,6 +1281,11 @@ func TestDaemon_StopMCPServer(t *testing.T) {
 
 			if tc.serverExists {
 				testClient := newMockMCPClientWithBehavior(tc.clientDelay, nil)
+				if tc.blockClose {
+					unblockClose := make(chan struct{})
+					testClient.closeBlock = unblockClose
+					t.Cleanup(func() { close(unblockClose) })
+				}
 				clientManager.Add("test-server", testClient, []string{"tool1"})
 				healthTracker.Add("test-server")
 			}
@@ -1310,6 +1320,12 @@ func TestDaemon_StopMCPServer(t *testing.T) {
 				}
 				assert.True(t, found, "Should have success log")
 			} else if tc.serverExists && tc.expectError {
+				_, exists := clientManager.Client(serverName)
+				assert.True(t, exists, "Client should remain in manager after timeout")
+
+				_, err := healthTracker.Status(serverName)
+				assert.NoError(t, err, "Server should remain in health tracker after timeout")
+
 				// Should have error log for timeout
 				found := false
 				for _, log := range customSink.messages {
