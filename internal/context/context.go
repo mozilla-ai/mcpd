@@ -114,6 +114,12 @@ func (c *ExecutionContextConfig) Get(name string) (ServerExecutionContext, bool)
 // own key where one holds it exactly, and the first in sorted order otherwise, so a read and the write
 // that follows it reach the same entry.
 func (c *ExecutionContextConfig) key(name string) string {
+	// A key holding the name exactly is selected before the name is trimmed, so a key carrying
+	// surrounding whitespace can still be selected.
+	if _, exists := c.Servers[name]; exists {
+		return name
+	}
+
 	trimmed := domain.ServerName(name).String()
 	if _, exists := c.Servers[trimmed]; exists {
 		return trimmed

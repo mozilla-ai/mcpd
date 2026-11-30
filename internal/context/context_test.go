@@ -667,3 +667,51 @@ func TestUpsert_WritesToTheEntryGetReturns(t *testing.T) {
 		require.Equal(t, map[string]string{"TOKEN": "mixed"}, cfg.Servers["GitHub"].Env)
 	}
 }
+
+// TestKey_SelectsAStoredKeyHeldExactly pins that every stored key selects itself, so a read and the write
+// that follows it reach one entry whatever spelling the file holds.
+func TestKey_SelectsAStoredKeyHeldExactly(t *testing.T) {
+	t.Parallel()
+
+	cfg := &ExecutionContextConfig{
+		Servers: map[string]ServerExecutionContext{
+			" github": {Name: " github"},
+			"github":  {Name: "github"},
+			"GitHub":  {Name: "GitHub"},
+			"time":    {Name: "time"},
+		},
+	}
+
+	for stored := range cfg.Servers {
+		require.Equal(t, stored, cfg.key(stored), "a stored key must select itself")
+	}
+}
+
+// TestUpsert_WritesToTheEntryGetReturnsForAPaddedKey pins that a read and the write that follows it reach
+// one entry when the file holds a name both with and without surrounding whitespace.
+func TestUpsert_WritesToTheEntryGetReturnsForAPaddedKey(t *testing.T) {
+	t.Parallel()
+
+	for range 50 {
+		dir := t.TempDir()
+		require.NoError(t, os.Chmod(dir, 0o700))
+
+		cfg := &ExecutionContextConfig{
+			filePath: filepath.Join(dir, "secrets.toml"),
+			Servers: map[string]ServerExecutionContext{
+				" github": {Name: " github", Env: map[string]string{"TOKEN": "padded"}},
+				"github":  {Name: "github", Env: map[string]string{"TOKEN": "plain"}},
+			},
+		}
+
+		srv, ok := cfg.Get("GITHUB")
+		require.True(t, ok)
+
+		srv.Env["ADDED"] = "value"
+		_, err := cfg.Upsert(srv)
+		require.NoError(t, err)
+
+		require.Equal(t, map[string]string{"TOKEN": "padded", "ADDED": "value"}, cfg.Servers[" github"].Env)
+		require.Equal(t, map[string]string{"TOKEN": "plain"}, cfg.Servers["github"].Env)
+	}
+}
