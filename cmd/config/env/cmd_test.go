@@ -124,15 +124,9 @@ func TestCommands_ChangeTheKeyHeldExactly(t *testing.T) {
 func TestCommands_KeepAReferenceTheFileHolds(t *testing.T) {
 	t.Setenv("REFERENCED_VALUE", "resolved")
 
-	// NOTE: The execution context refuses to save into a directory other users can read.
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700))
-
-	path := filepath.Join(dir, "secrets.toml")
-	content := `[servers.github.env]
+	path := writeContextFile(t, `[servers.github.env]
 TOKEN = "${REFERENCED_VALUE}"
-`
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+`)
 
 	c, err := NewSetCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
 	require.NoError(t, err)
@@ -150,6 +144,56 @@ TOKEN = "${REFERENCED_VALUE}"
 	require.Contains(t, string(saved), "UNRELATED", "the change reaches the file")
 	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
 	require.NotContains(t, string(saved), "resolved")
+}
+
+func TestCommands_ReportNoChangeWhenNothingChanges(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		content string
+		newCmd  func(*cmd.BaseCmd, ...options.CmdOption) (*cobra.Command, error)
+		args    []string
+	}{
+		{
+			name:    "clear",
+			content: "[servers.github]\nargs = [\"--kept\"]\n",
+			newCmd:  NewClearCmd,
+			args:    []string{"github", "--force"},
+		},
+		{
+			name:    "remove",
+			content: "[servers.github.env]\nTOKEN = \"kept\"\n",
+			newCmd:  NewRemoveCmd,
+			args:    []string{"github", "ABSENT"},
+		},
+		{
+			name:    "set",
+			content: "[servers.github.env]\nTOKEN = \"kept\"\n",
+			newCmd:  NewSetCmd,
+			args:    []string{"github", "TOKEN=kept"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := writeContextFile(t, tc.content)
+
+			c, err := tc.newCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
+			require.NoError(t, err)
+
+			var output bytes.Buffer
+			c.SetOut(&output)
+			c.SetErr(&output)
+			c.SetArgs(tc.args)
+
+			require.NoError(t, c.Execute())
+			require.Contains(t, output.String(), "No changes")
+			require.NotContains(t, output.String(), "✓")
+		})
+	}
 }
 
 func TestCommands_ReportTheStoredName(t *testing.T) {
@@ -227,15 +271,9 @@ func TestListCmd_ReportsTheKeyHeldExactly(t *testing.T) {
 func TestListCmd_ReportsTheTextTheFileHolds(t *testing.T) {
 	t.Setenv("REFERENCED_VALUE", "resolved")
 
-	// NOTE: The execution context refuses to save into a directory other users can read.
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700))
-
-	path := filepath.Join(dir, "secrets.toml")
-	content := `[servers.github.env]
+	path := writeContextFile(t, `[servers.github.env]
 TOKEN = "${REFERENCED_VALUE}"
-`
-	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+`)
 
 	c, err := NewListCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
 	require.NoError(t, err)
@@ -248,54 +286,4 @@ TOKEN = "${REFERENCED_VALUE}"
 	require.NoError(t, c.Execute())
 	require.Contains(t, output.String(), "${REFERENCED_VALUE}")
 	require.NotContains(t, output.String(), "resolved")
-}
-
-func TestCommands_ReportNoChangeWhenNothingChanges(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name    string
-		content string
-		newCmd  func(*cmd.BaseCmd, ...options.CmdOption) (*cobra.Command, error)
-		args    []string
-	}{
-		{
-			name:    "clear",
-			content: "[servers.github]\nargs = [\"--kept\"]\n",
-			newCmd:  NewClearCmd,
-			args:    []string{"github", "--force"},
-		},
-		{
-			name:    "remove",
-			content: "[servers.github.env]\nTOKEN = \"kept\"\n",
-			newCmd:  NewRemoveCmd,
-			args:    []string{"github", "ABSENT"},
-		},
-		{
-			name:    "set",
-			content: "[servers.github.env]\nTOKEN = \"kept\"\n",
-			newCmd:  NewSetCmd,
-			args:    []string{"github", "TOKEN=kept"},
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			path := writeContextFile(t, tc.content)
-
-			c, err := tc.newCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
-			require.NoError(t, err)
-
-			var output bytes.Buffer
-			c.SetOut(&output)
-			c.SetErr(&output)
-			c.SetArgs(tc.args)
-
-			require.NoError(t, c.Execute())
-			require.Contains(t, output.String(), "No changes")
-			require.NotContains(t, output.String(), "✓")
-		})
-	}
 }

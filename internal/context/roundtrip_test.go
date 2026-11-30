@@ -33,6 +33,22 @@ workspace = "${REFERENCED_VALUE}"
 	return path
 }
 
+func TestNewExportedContext_LeavesTheResolvedFormEmpty(t *testing.T) {
+	t.Setenv("REFERENCED_VALUE", "resolved")
+
+	srv := NewExportedContext(
+		"github",
+		[]string{"--token=${REFERENCED_VALUE}"},
+		map[string]string{"TOKEN": "${REFERENCED_VALUE}"},
+	)
+
+	require.Equal(t, []string{"--token=${REFERENCED_VALUE}"}, srv.RawArgs)
+	require.Equal(t, map[string]string{"TOKEN": "${REFERENCED_VALUE}"}, srv.RawEnv)
+
+	require.Empty(t, srv.Args(), "a reference the exporting process can resolve is not resolved here")
+	require.Empty(t, srv.Env(), "a reference the exporting process can resolve is not resolved here")
+}
+
 func TestUpsert_KeepsAReferenceTheFileHolds(t *testing.T) {
 	t.Setenv("REFERENCED_VALUE", "resolved")
 
@@ -58,20 +74,4 @@ func TestUpsert_KeepsAReferenceTheFileHolds(t *testing.T) {
 	require.Contains(t, string(saved), "UNRELATED", "the change reaches the file")
 	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
 	require.NotContains(t, string(saved), "resolved")
-}
-
-func TestNewExportedContext_LeavesTheResolvedFormEmpty(t *testing.T) {
-	t.Setenv("REFERENCED_VALUE", "resolved")
-
-	srv := NewExportedContext(
-		"github",
-		[]string{"--token=${REFERENCED_VALUE}"},
-		map[string]string{"TOKEN": "${REFERENCED_VALUE}"},
-	)
-
-	require.Equal(t, []string{"--token=${REFERENCED_VALUE}"}, srv.RawArgs)
-	require.Equal(t, map[string]string{"TOKEN": "${REFERENCED_VALUE}"}, srv.RawEnv)
-
-	require.Empty(t, srv.Args(), "a reference the exporting process can resolve is not resolved here")
-	require.Empty(t, srv.Env(), "a reference the exporting process can resolve is not resolved here")
 }
