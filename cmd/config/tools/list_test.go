@@ -40,6 +40,10 @@ func (m *mockConfig) RemoveServer(name string) error {
 	return nil
 }
 
+func (m *mockConfig) UpdateServer(entry config.ServerEntry) error {
+	return nil
+}
+
 func (m *mockConfig) ListServers() []config.ServerEntry {
 	return m.servers
 }
@@ -162,6 +166,19 @@ func TestListCmd_Run(t *testing.T) {
   }
 }
 `,
+		},
+		{
+			name:   "server name in a different case",
+			args:   []string{"Test-Server"},
+			format: "text",
+			servers: []config.ServerEntry{
+				{
+					Name:    "test-server",
+					Package: "uvx::test-server@1.0.0",
+					Tools:   []string{"tool_a"},
+				},
+			},
+			expectedOutput: "Tools for 'test-server' (1 total):\n  tool_a\n",
 		},
 		{
 			name:          "server not found",
@@ -478,4 +495,106 @@ func TestListCmd_AllFlag(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestListCmd_SelectsTheEntryNamedExactly pins that a name one entry holds exactly lists that entry,
+// in a configuration that holds two names sharing one key.
+func TestListCmd_SelectsTheEntryNamedExactly(t *testing.T) {
+	t.Parallel()
+
+	loader := &mockConfigLoader{
+		servers: []config.ServerEntry{
+			{
+				Name:    "GitHub",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"alpha"},
+			},
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"beta"},
+			},
+		},
+	}
+
+	// NOTE: The two entries must share one name key, or an exact match is the only candidate and this
+	// test proves nothing.
+	_, err := config.Server(loader.servers, "GITHUB")
+	require.Error(t, err)
+
+	listCmd, err := NewListCmd(&internalcmd.BaseCmd{}, options.WithConfigLoader(loader))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	listCmd.SetOut(&out)
+	listCmd.SetErr(&out)
+	listCmd.SetArgs([]string{"github"})
+
+	require.NoError(t, listCmd.Execute())
+	require.Equal(t, "Tools for 'github' (1 total):\n  beta\n", out.String())
+}
+
+// TestListCmd_RefusesANameTwoEntriesHold pins that a name neither entry holds exactly is refused and
+// names both entries, rather than listing one of them.
+func TestListCmd_RefusesANameTwoEntriesHold(t *testing.T) {
+	t.Parallel()
+
+	loader := &mockConfigLoader{
+		servers: []config.ServerEntry{
+			{
+				Name:    "GitHub",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"alpha"},
+			},
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"beta"},
+			},
+		},
+	}
+
+	listCmd, err := NewListCmd(&internalcmd.BaseCmd{}, options.WithConfigLoader(loader))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	listCmd.SetOut(&out)
+	listCmd.SetErr(&out)
+	listCmd.SetArgs([]string{"GITHUB"})
+
+	err = listCmd.Execute()
+	require.EqualError(t, err,
+		"server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly")
+}
+
+// TestListCmd_SelectsAStoredNameKeepingWhitespace pins that a stored name carrying surrounding whitespace
+// is reachable by that name, in a configuration that also holds its trimmed sibling.
+func TestListCmd_SelectsAStoredNameKeepingWhitespace(t *testing.T) {
+	t.Parallel()
+
+	loader := &mockConfigLoader{
+		servers: []config.ServerEntry{
+			{
+				Name:    " padded",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"padded_tool"},
+			},
+			{
+				Name:    "padded",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"plain_tool"},
+			},
+		},
+	}
+
+	listCmd, err := NewListCmd(&internalcmd.BaseCmd{}, options.WithConfigLoader(loader))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	listCmd.SetOut(&out)
+	listCmd.SetErr(&out)
+	listCmd.SetArgs([]string{" padded"})
+
+	require.NoError(t, listCmd.Execute())
+	require.Equal(t, "Tools for ' padded' (1 total):\n  padded_tool\n", out.String())
 }

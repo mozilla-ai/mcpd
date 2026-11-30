@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/stretchr/testify/require"
@@ -270,30 +271,13 @@ func TestManager_generateAddress_ReturnsValidFormat(t *testing.T) {
 	m, err := NewManager(logger, cfg)
 	require.NoError(t, err)
 
-	address, network := m.generateAddress("test-plugin")
-	require.NotEmpty(t, address)
-	require.Equal(t, networkUnix, network)
-
-	// Unix socket should be a file path ending in .sock.
-	require.True(t, strings.HasSuffix(address, ".sock"))
-	require.Contains(t, address, "test-plugin")
-}
-
-func TestManager_generateAddress_ReplacesSpacesInPluginName(t *testing.T) {
-	t.Parallel()
-
-	logger := hclog.NewNullLogger()
-	cfg := &config.PluginConfig{Dir: "/tmp"}
-	m, err := NewManager(logger, cfg)
+	dir := filepath.FromSlash("/run/mcpd-plugins-test")
+	address, network, err := m.generateAddress(dir, "jwt auth")
 	require.NoError(t, err)
-
-	address, network := m.generateAddress("test plugin with spaces")
-	require.NotEmpty(t, address)
 	require.Equal(t, networkUnix, network)
 
-	// Unix sockets should have spaces replaced with dashes.
-	require.Contains(t, address, "test-plugin-with-spaces")
-	require.NotContains(t, address, " ")
+	// The socket file name is the plugin name with dashes for spaces, then the ID.
+	require.Equal(t, filepath.Join(dir, "jwt-auth-1.sock"), address)
 }
 
 func TestManager_generateAddress_GeneratesUniqueAddresses(t *testing.T) {
@@ -305,11 +289,126 @@ func TestManager_generateAddress_GeneratesUniqueAddresses(t *testing.T) {
 	require.NoError(t, err)
 
 	// Generate multiple addresses and ensure they're different.
+	dir := filepath.FromSlash("/run/mcpd-plugins-test")
 	addresses := make(map[string]bool)
 	for i := 0; i < 10; i++ {
-		address, _ := m.generateAddress("test-plugin")
+		address, _, err := m.generateAddress(dir, "jwt-auth")
+		require.NoError(t, err)
+		require.Equal(t, dir, filepath.Dir(address))
 		require.NotContains(t, addresses, address, "generated duplicate address")
 		addresses[address] = true
+	}
+}
+
+func TestManager_generateAddress_AcceptsPathAtLengthLimit(t *testing.T) {
+	t.Parallel()
+
+	// The macOS sun_path field holds 104 bytes, including the closing NUL.
+	require.Equal(t, 103, maxUnixSocketPathLen)
+
+	m, err := NewManager(hclog.NewNullLogger(), &config.PluginConfig{Dir: "/tmp"})
+	require.NoError(t, err)
+
+	// The separator, the directory name, a separator and "1.sock".
+	dir := string(filepath.Separator) + strings.Repeat("a", maxUnixSocketPathLen-len("1.sock")-2)
+	address, _, err := m.generateAddress(dir, "jwt-auth")
+	require.NoError(t, err)
+	require.Len(t, address, maxUnixSocketPathLen)
+	require.Equal(t, filepath.Join(dir, "1.sock"), address, "the name must be left out when only the ID fits")
+}
+
+func TestManager_generateAddress_RejectsPathOverLengthLimit(t *testing.T) {
+	t.Parallel()
+
+	m, err := NewManager(hclog.NewNullLogger(), &config.PluginConfig{Dir: "/tmp"})
+	require.NoError(t, err)
+
+	dir := string(filepath.Separator) + strings.Repeat("a", maxUnixSocketPathLen-len("1.sock")-1)
+	address, network, err := m.generateAddress(dir, "jwt-auth")
+	require.ErrorIs(t, err, errSocketPathTooLong)
+	require.Empty(t, address)
+	require.Empty(t, network)
+	require.ErrorContains(t, err, filepath.Join(dir, "1.sock"))
+	require.ErrorContains(t, err, "is 104 bytes")
+	require.ErrorContains(t, err, "limit is 103 bytes")
+	require.ErrorContains(t, err, "TMPDIR")
+}
+
+func TestSocketAddress_ShortensNameToFit(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		pluginName string
+		room       int
+		wantFile   string
+	}{
+		{
+			name:       "name longer than the room",
+			pluginName: "abcdefghij",
+			room:       5,
+			wantFile:   "abcde-1.sock",
+		},
+		{
+			name:       "cut in a multi-byte character",
+			pluginName: "ééééé",
+			room:       5,
+			wantFile:   "éé-1.sock",
+		},
+		{
+			name:       "no room for the name",
+			pluginName: "jwt-auth",
+			room:       0,
+			wantFile:   "1.sock",
+		},
+		{
+			name:       "no room for the separator either",
+			pluginName: "jwt-auth",
+			room:       -1,
+			wantFile:   "1.sock",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			// The separator, the directory name, a separator, room bytes for the name, and "-1.sock".
+			dir := string(filepath.Separator) +
+				strings.Repeat("a", maxUnixSocketPathLen-len("-1.sock")-tc.room-2)
+
+			address, err := socketAddress(dir, tc.pluginName, 1)
+			require.NoError(t, err)
+			require.Equal(t, filepath.Join(dir, tc.wantFile), address)
+			require.LessOrEqual(t, len(address), maxUnixSocketPathLen)
+			require.True(t, utf8.ValidString(address), "the address must be valid UTF-8")
+		})
+	}
+}
+
+func TestSocketAddress_KeepsTheSocketInsideTheDirectory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name       string
+		pluginName string
+	}{
+		{name: "parent traversal", pluginName: "../../evil"},
+		{name: "subdirectory", pluginName: "a/b"},
+		{name: "absolute path", pluginName: "/etc/evil"},
+		{name: "trailing separator", pluginName: "evil/"},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			const dir = "/tmp/socketdir"
+
+			address, err := socketAddress(dir, tc.pluginName, 1)
+			require.NoError(t, err)
+			require.Equal(t, dir, filepath.Dir(address), "the socket must sit directly inside dir")
+		})
 	}
 }
 
@@ -320,6 +419,7 @@ func TestManager_startPlugin_NonExistentBinary(t *testing.T) {
 	cfg := &config.PluginConfig{Dir: "/tmp"}
 	m, err := NewManager(logger, cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.StopPlugins() })
 
 	ctx := context.Background()
 	plg, err := m.startPlugin(ctx, "test-plugin", "/nonexistent/binary")
@@ -342,6 +442,7 @@ func TestManager_startPlugin_NonExecutableBinary(t *testing.T) {
 	cfg := &config.PluginConfig{Dir: tempDir}
 	m, err := NewManager(logger, cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.StopPlugins() })
 
 	ctx := context.Background()
 	plg, err := m.startPlugin(ctx, "test-plugin", binaryPath)
@@ -363,6 +464,7 @@ func TestManager_startPlugin_CancelledContext(t *testing.T) {
 	cfg := &config.PluginConfig{Dir: tempDir}
 	m, err := NewManager(logger, cfg)
 	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.StopPlugins() })
 
 	// Create cancelled context.
 	ctx, cancel := context.WithCancel(context.Background())
@@ -422,4 +524,27 @@ func TestRunningPlugin_stop_NilPlugin(t *testing.T) {
 	err := plg.stop()
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "plugin is nil")
+}
+
+// newTestManager returns a Manager whose plugin directory holds binaryPath.
+// If binaryPath is empty, the plugin directory is a new empty directory.
+func newTestManager(t *testing.T, binaryPath string) *Manager {
+	t.Helper()
+
+	dir := t.TempDir()
+	if binaryPath != "" {
+		dir = filepath.Dir(binaryPath)
+	}
+	return newTestManagerWithConfig(t, &config.PluginConfig{Dir: dir})
+}
+
+// newTestManagerWithConfig returns a Manager for cfg that logs to a null logger.
+// A cleanup calls StopPlugins, which also removes the socket directory.
+func newTestManagerWithConfig(t *testing.T, cfg *config.PluginConfig) *Manager {
+	t.Helper()
+
+	m, err := NewManager(hclog.NewNullLogger(), cfg)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = m.StopPlugins() })
+	return m
 }

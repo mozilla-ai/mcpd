@@ -5,7 +5,6 @@ package plugin
 import (
 	"context"
 	"errors"
-	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -15,10 +14,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/hashicorp/go-hclog"
 	"github.com/stretchr/testify/require"
-
-	"github.com/mozilla-ai/mcpd/internal/config"
 )
 
 // The tests in this file are integration tests: each one compiles the
@@ -90,7 +86,7 @@ func TestManager_startPlugin_CleansUpOnCheckReadyFailure(t *testing.T) {
 			"it was never added to m.plugins, so nothing will ever kill it later")
 
 	require.Eventually(t, func() bool {
-		return !anyPluginSocketExists(t, binaryPath)
+		return !anyPluginSocketExists(t, m)
 	}, 2*time.Second, 20*time.Millisecond,
 		"the plugin's unix socket file must be removed when startPlugin cleans up after a CheckReady failure")
 }
@@ -114,7 +110,7 @@ func TestManager_startPlugin_CleansUpOnConfigureFailure(t *testing.T) {
 			"it was never added to m.plugins, so nothing will ever kill it later")
 
 	require.Eventually(t, func() bool {
-		return !anyPluginSocketExists(t, binaryPath)
+		return !anyPluginSocketExists(t, m)
 	}, 2*time.Second, 20*time.Millisecond,
 		"the plugin's unix socket file must be removed when startPlugin cleans up after a Configure failure")
 }
@@ -147,17 +143,22 @@ func TestManager_startPlugin_HealthyPluginSurvivesAndIsReturned(t *testing.T) {
 	require.NoError(t, statErr, "the plugin's unix socket should exist while it is running")
 }
 
-// anyPluginSocketExists reports whether a unix socket file for the given
-// plugin binary is still sitting under os.TempDir(). It matches on
-// generateAddress's naming convention (plugin-<basename>-<id>.sock) rather
-// than a captured exact path, since a failed startPlugin call gives the
-// test no runningPlugin to read the address off of. Each test builds its
-// fixture under a distinct basename, so the glob cannot see a parallel
-// test's socket.
-func anyPluginSocketExists(t *testing.T, binaryPath string) bool {
+// anyPluginSocketExists reports whether a unix socket file is still in the
+// socket directory of m. It does not use a captured exact path, because a
+// failed startPlugin call gives the test no runningPlugin to read the
+// address from. Each test has its own manager, so the glob cannot see the
+// socket of a parallel test.
+func anyPluginSocketExists(t *testing.T, m *Manager) bool {
 	t.Helper()
 
-	pattern := filepath.Join(os.TempDir(), fmt.Sprintf("plugin-%s-*.sock", filepath.Base(binaryPath)))
+	dir := testSocketDir(t, m)
+	if dir == "" {
+		// Reached from require.Eventually's condition goroutine, where FailNow
+		// is not safe.
+		t.Errorf("manager has no socket directory, so the socket check would be vacuous")
+		return false
+	}
+	pattern := filepath.Join(dir, "*.sock")
 	matches, err := filepath.Glob(pattern)
 	if err != nil {
 		// Reached from require.Eventually's condition goroutine, where FailNow
@@ -219,7 +220,7 @@ func killAllRunningFor(t *testing.T, binaryPath string) {
 // given behaviour baked in via -ldflags, registers a cleanup that kills any
 // process still running from it, and returns the binary's path. Each test
 // builds exactly the one binary it uses, so no test pays for another's
-// compile, and the unique basename keeps sockets distinguishable
+// compile, and the unique path keeps pgrep and pkill matches separate
 // between parallel tests.
 func newFixturePlugin(t *testing.T, mode string) string {
 	t.Helper()
@@ -227,9 +228,8 @@ func newFixturePlugin(t *testing.T, mode string) string {
 	srcDir, err := filepath.Abs("testdata/fixtureplugin")
 	require.NoError(t, err, "resolving fixture plugin source dir")
 
-	// Socket addresses include the binary basename. Keep it unique even
-	// when parallel tests use the same fixture mode, and short enough for
-	// Unix socket path limits under os.TempDir().
+	// Keep the path unique even when parallel tests use the same fixture
+	// mode, so pgrep and pkill match only the processes of this test.
 	binary, err := os.CreateTemp(t.TempDir(), "fixture-*")
 	require.NoError(t, err)
 	require.NoError(t, binary.Close())
@@ -243,14 +243,14 @@ func newFixturePlugin(t *testing.T, mode string) string {
 	return binaryPath
 }
 
-// newTestManager returns a Manager whose plugin directory is the one holding
-// binaryPath, logging to a null logger.
-func newTestManager(t *testing.T, binaryPath string) *Manager {
+// testSocketDir returns the current socket directory of m, or an empty
+// string if m has none.
+func testSocketDir(t *testing.T, m *Manager) string {
 	t.Helper()
 
-	m, err := NewManager(hclog.NewNullLogger(), &config.PluginConfig{Dir: filepath.Dir(binaryPath)})
-	require.NoError(t, err)
-	return m
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.socketDir
 }
 
 // processAlive reports whether pid refers to a running process, by sending
