@@ -99,7 +99,7 @@ func (s *Server) EqualsExceptTools(other *Server) bool {
 // SafeArgs returns the server's command-line arguments with cross-server references filtered out.
 // Arguments are already expanded at load time.
 func (s *Server) SafeArgs() []string {
-	return s.filterArgs(s.Args)
+	return s.filterArgs(s.Args())
 }
 
 // SafeEnv returns the server's entire set of environment variables with cross-server references
@@ -127,7 +127,7 @@ func (s *Server) SafeVolumes() []Volume {
 func (s *Server) computeVolumes() {
 	s.volumes = make([]Volume, 0, len(s.ServerEntry.Volumes))
 	for name, entry := range s.ServerEntry.Volumes {
-		from, exists := s.ServerExecutionContext.Volumes[name]
+		from, exists := s.ServerExecutionContext.Volumes()[name]
 
 		// Skip optional volumes without runtime configuration.
 		if !entry.Required && !exists {
@@ -144,8 +144,8 @@ func (s *Server) computeVolumes() {
 
 // safeEnvWithBase safely builds the server's environment starting from the given base environment.
 func (s *Server) safeEnvWithBase(baseEnvs []string) []string {
-	overrideEnvs := make([]string, 0, len(s.Env))
-	for k, v := range s.Env {
+	overrideEnvs := make([]string, 0, len(s.Env()))
+	for k, v := range s.Env() {
 		overrideEnvs = append(overrideEnvs, fmt.Sprintf("%s=%s", k, v))
 	}
 
@@ -165,7 +165,7 @@ func (s *Server) validateRequiredEnvVars() error {
 
 	for _, key := range s.RequiredEnvVars {
 		// TODO: Verify if we need to check the value (and what is valid for a value).
-		if v, ok := s.Env[key]; !ok || v == "" {
+		if v, ok := s.Env()[key]; !ok || v == "" {
 			errs = errors.Join(errs, fmt.Errorf("required env var %s not set or empty", key))
 		}
 	}
@@ -180,7 +180,7 @@ func (s *Server) validateRequiredPositionalArgs() error {
 	positionalCount := 0
 
 	// Count positional args (non-flag arguments before the first flag)
-	for _, arg := range s.Args {
+	for _, arg := range s.Args() {
 		if strings.HasPrefix(arg, "--") {
 			break // Stop counting at first flag
 		}
@@ -212,8 +212,8 @@ func (s *Server) validateRequiredValueArgs() error {
 		found := false
 		// Using counter to allow us to look ahead to check for values that are supplied separately.
 		// e.g. ["--foo=bar"] vs. ["--foo", "bar"] which are both valid.
-		for i := 0; i < len(s.Args); i++ {
-			arg := s.Args[i]
+		for i := 0; i < len(s.Args()); i++ {
+			arg := s.Args()[i]
 
 			// Validate --foo=bar
 			if strings.HasPrefix(arg, key+"=") {
@@ -223,7 +223,7 @@ func (s *Server) validateRequiredValueArgs() error {
 
 			// Validate --foo bar
 			// NOTE: Doesn't support validating short flags being the next value.
-			if arg == key && i+1 < len(s.Args) && !strings.HasPrefix(s.Args[i+1], "--") {
+			if arg == key && i+1 < len(s.Args()) && !strings.HasPrefix(s.Args()[i+1], "--") {
 				found = true
 				break
 			}
@@ -244,7 +244,7 @@ func (s *Server) validateRequiredBoolArgs() error {
 	for _, key := range s.RequiredBoolArgs {
 		found := false
 
-		for _, arg := range s.Args {
+		for _, arg := range s.Args() {
 			if arg == key {
 				found = true
 				break
@@ -264,7 +264,7 @@ func (s *Server) validateRequiredVolumes() error {
 
 	for name, entry := range s.ServerEntry.Volumes {
 		if entry.Required {
-			from, exists := s.ServerExecutionContext.Volumes[name]
+			from, exists := s.ServerExecutionContext.Volumes()[name]
 			if !exists || from == "" {
 				errs = errors.Join(errs, fmt.Errorf("required volume '%s' not configured or empty", name))
 			}
@@ -370,7 +370,7 @@ func (s *Server) exportEnvVars(appName string) map[string]string {
 	}
 
 	// Update with any vars that were set in runtime execution context config.
-	for k := range s.Env {
+	for k := range s.Env() {
 		// Skip if we've already captured this variable via required env vars.
 		if _, ok := envs[k]; !ok {
 			envVarName := buildEnvVarName(appName, s.Name().String(), k)
@@ -481,7 +481,7 @@ func (s *Server) exportRuntimeArgs(
 	recordContractFunc func(k, v string),
 ) []string {
 	// Filter out args with cross-server references.
-	filteredArgs := s.filterArgs(s.Args)
+	filteredArgs := s.filterArgs(s.Args())
 	if len(filteredArgs) == 0 {
 		return nil
 	}
@@ -569,15 +569,9 @@ func AggregateConfigs(
 		}
 
 		// Update with execution context if we have any for this server.
+		// Get returns a copy, so the whole context is taken rather than field by field.
 		if executionCtx, ok := executionContextCfg.Get(s.Name); ok {
-			runtimeServer.ServerExecutionContext = context.ServerExecutionContext{
-				Args:       executionCtx.Args,
-				Env:        executionCtx.Env,
-				Volumes:    executionCtx.Volumes,
-				RawArgs:    executionCtx.RawArgs,
-				RawEnv:     executionCtx.RawEnv,
-				RawVolumes: executionCtx.RawVolumes,
-			}
+			runtimeServer.ServerExecutionContext = executionCtx
 		}
 
 		// Populate volumes field by combining static config with runtime mappings.

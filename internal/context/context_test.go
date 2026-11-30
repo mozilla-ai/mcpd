@@ -82,8 +82,8 @@ FOO = "bar"
 			} else {
 				server, ok := cfg.Get("myserver")
 				require.True(t, ok)
-				require.Equal(t, []string{"--foo", "--bar"}, server.Args)
-				require.Equal(t, "bar", server.Env["FOO"])
+				require.Equal(t, []string{"--foo", "--bar"}, server.Args())
+				require.Equal(t, "bar", server.Env()["FOO"])
 			}
 		})
 	}
@@ -99,13 +99,9 @@ func TestSaveAndLoadExecutionContextConfig(t *testing.T) {
 
 	original := NewExecutionContextConfig(path)
 	original.Servers = map[string]ServerExecutionContext{
-		"alpha": {
-			Name:    "alpha",
-			Args:    []string{"--debug"},
-			RawArgs: []string{"--debug"},
-			Env:     map[string]string{"KEY": "VALUE"},
-			RawEnv:  map[string]string{"KEY": "VALUE"},
-		},
+		"alpha": ServerExecutionContext{Name: "alpha"}.
+			WithArgs([]string{"--debug"}).
+			WithEnv(map[string]string{"KEY": "VALUE"}),
 	}
 
 	require.NoError(t, original.SaveConfig())
@@ -259,8 +255,8 @@ func TestGet_MatchesWithoutRegardToCase(t *testing.T) {
 	cfg := &ExecutionContextConfig{
 		Servers: map[string]ServerExecutionContext{
 			"github": {
-				Name: "github",
-				Env:  map[string]string{"TOKEN": "secret"},
+				Name:   "github",
+				RawEnv: map[string]string{"TOKEN": "secret"},
 			},
 		},
 	}
@@ -268,7 +264,7 @@ func TestGet_MatchesWithoutRegardToCase(t *testing.T) {
 	server, ok := cfg.Get(" GitHub ")
 	require.True(t, ok)
 	require.Equal(t, "github", server.Name)
-	require.Equal(t, map[string]string{"TOKEN": "secret"}, server.Env)
+	require.Equal(t, map[string]string{"TOKEN": "secret"}, server.RawEnv)
 }
 
 // TestUpsert_UpdatesTheEntryItFound pins that a name supplied in a different case updates the stored entry
@@ -326,8 +322,8 @@ LITERAL = "no-expansion"`,
 			expected: map[string]ServerExecutionContext{
 				"test-server": {
 					Name: "test-server",
-					Args: []string{"--port", "8080"},
-					Env: map[string]string{
+					args: []string{"--port", "8080"},
+					env: map[string]string{
 						"API_KEY": "secret-key-123",
 						"DB_URL":  "postgres://localhost:5432/test",
 						"LITERAL": "no-expansion",
@@ -348,7 +344,7 @@ DEBUG = "true"`,
 			expected: map[string]ServerExecutionContext{
 				"test-server": {
 					Name: "test-server",
-					Args: []string{
+					args: []string{
 						"--token",
 						"bearer-token-456",
 						"--config",
@@ -356,7 +352,7 @@ DEBUG = "true"`,
 						"--literal",
 						"unchanged",
 					},
-					Env: map[string]string{
+					env: map[string]string{
 						"DEBUG": "true",
 					},
 				},
@@ -374,13 +370,13 @@ args = ["--api-key=${API_KEY}", "CONFIG_FILE=${CONFIG_FILE}", "--standalone", "$
 			expected: map[string]ServerExecutionContext{
 				"test-server": {
 					Name: "test-server",
-					Args: []string{
+					args: []string{
 						"--api-key=key-789",
 						"CONFIG_FILE=/path/to/config",
 						"--standalone",
 						"standalone-value",
 					},
-					Env: nil, // No env section in TOML means nil map
+					env: nil, // No env section in TOML means nil map
 				},
 			},
 		},
@@ -397,8 +393,8 @@ PRESENT_VALUE = "${DEFINED_VAR}"`,
 			expected: map[string]ServerExecutionContext{
 				"test-server": {
 					Name: "test-server",
-					Args: []string{"--missing", "", "--empty="},
-					Env: map[string]string{
+					args: []string{"--missing", "", "--empty="},
+					env: map[string]string{
 						"MISSING_VALUE": "",
 						"PRESENT_VALUE": "defined-value",
 					},
@@ -425,15 +421,15 @@ SERVICE_NAME = "${SERVER_B_NAME}"`,
 			expected: map[string]ServerExecutionContext{
 				"server-a": {
 					Name: "server-a",
-					Args: []string{"--port", "3000"},
-					Env: map[string]string{
+					args: []string{"--port", "3000"},
+					env: map[string]string{
 						"SERVICE_NAME": "service-alpha",
 					},
 				},
 				"server-b": {
 					Name: "server-b",
-					Args: []string{"--port", "4000"},
-					Env: map[string]string{
+					args: []string{"--port", "4000"},
+					env: map[string]string{
 						"SERVICE_NAME": "service-beta",
 					},
 				},
@@ -456,13 +452,13 @@ HOME_CONFIG = "${HOME}/.config"`,
 			expected: map[string]ServerExecutionContext{
 				"complex-server": {
 					Name: "complex-server",
-					Args: []string{
+					args: []string{
 						"--url",
 						"https://api.example.com:443/v1/api",
 						"--config",
 						"/home/user/.config/app.json",
 					},
-					Env: map[string]string{
+					env: map[string]string{
 						"FULL_URL":    "https://api.example.com:443/v1/api",
 						"HOME_CONFIG": "/home/user/.config",
 					},
@@ -504,8 +500,8 @@ HOME_CONFIG = "${HOME}/.config"`,
 				// Check args.
 				require.Equal(
 					t,
-					expectedServer.Args,
-					actualServer.Args,
+					expectedServer.Args(),
+					actualServer.Args(),
 					"Args should be expanded correctly for server %s",
 					expectedName,
 				)
@@ -513,8 +509,8 @@ HOME_CONFIG = "${HOME}/.config"`,
 				// Check env vars.
 				require.Equal(
 					t,
-					expectedServer.Env,
-					actualServer.Env,
+					expectedServer.Env(),
+					actualServer.Env(),
 					"Env vars should be expanded correctly for server %s",
 					expectedName,
 				)
@@ -543,19 +539,12 @@ DEBUG = "true"`
 	require.NotNil(t, cfg)
 
 	expected := map[string]ServerExecutionContext{
-		"simple-server": {
-			Name:    "simple-server",
-			Args:    []string{"--port", "3000", "--debug"},
-			RawArgs: []string{"--port", "3000", "--debug"},
-			Env: map[string]string{
+		"simple-server": ServerExecutionContext{Name: "simple-server"}.
+			WithArgs([]string{"--port", "3000", "--debug"}).
+			WithEnv(map[string]string{
 				"NODE_ENV": "development",
 				"DEBUG":    "true",
-			},
-			RawEnv: map[string]string{
-				"NODE_ENV": "development",
-				"DEBUG":    "true",
-			},
-		},
+			}),
 	}
 
 	require.Equal(t, expected, cfg.Servers)
@@ -587,13 +576,13 @@ DATABASE_URL = "${UNDEFINED_DB_URL}"`
 	require.Equal(
 		t,
 		[]string{"--token", "", "--config="},
-		server.Args,
+		server.Args(),
 		"Undefined vars in args should expand to empty strings",
 	)
 	require.Equal(t, map[string]string{
 		"API_KEY":      "",
 		"DATABASE_URL": "",
-	}, server.Env, "Undefined vars in env should expand to empty strings")
+	}, server.Env(), "Undefined vars in env should expand to empty strings")
 }
 
 // TestLoadExecutionContextConfig_EmptyFile tests loading an empty config file.
@@ -618,8 +607,8 @@ func TestGet_ResolvesOneEntryForTwoKeysSharingOneNameKey(t *testing.T) {
 
 	cfg := &ExecutionContextConfig{
 		Servers: map[string]ServerExecutionContext{
-			"github": {Name: "github", Env: map[string]string{"TOKEN": "lower"}},
-			"GitHub": {Name: "GitHub", Env: map[string]string{"TOKEN": "mixed"}},
+			"github": {Name: "github", RawEnv: map[string]string{"TOKEN": "lower"}},
+			"GitHub": {Name: "GitHub", RawEnv: map[string]string{"TOKEN": "mixed"}},
 		},
 	}
 
@@ -732,13 +721,13 @@ func TestGet_SelectsAStoredKeyHeldExactly(t *testing.T) {
 
 	cfg := &ExecutionContextConfig{
 		Servers: map[string]ServerExecutionContext{
-			" github": {Name: " github", Env: map[string]string{"TOKEN": "padded"}},
-			"github":  {Name: "github", Env: map[string]string{"TOKEN": "plain"}},
+			" github": {Name: " github", RawEnv: map[string]string{"TOKEN": "padded"}},
+			"github":  {Name: "github", RawEnv: map[string]string{"TOKEN": "plain"}},
 		},
 	}
 
 	got, ok := cfg.Get(" github")
 	require.True(t, ok)
 	require.Equal(t, " github", got.Name)
-	require.Equal(t, "padded", got.Env["TOKEN"])
+	require.Equal(t, "padded", got.RawEnv["TOKEN"])
 }

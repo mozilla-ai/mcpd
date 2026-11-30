@@ -28,13 +28,11 @@ type ExecutionContextConfig struct {
 
 // ServerExecutionContext stores execution context data for an MCP server.
 // It owns what the stored form is, so the RawArgs, RawEnv and RawVolumes fields are the ones held on
-// disk and the Args, Env and Volumes fields are derived from them with every variable reference
-// resolved.
+// disk, and the Args, Env and Volumes methods report them with every variable reference resolved.
+// A value is changed through WithArgs, WithEnv or WithVolumes, which set the stored and the resolved
+// form together.
 //
-// NOTE: A caller that changes a value must set it through WithArgs, WithEnv or WithVolumes, which keep
-// the two forms in step. Assigning Args, Env or Volumes alone changes nothing that is stored.
-//
-// The derived fields should not be used directly when starting MCP servers, because they may contain
+// NOTE: The resolved form should not be used when starting MCP servers, because it may contain
 // cross-server references that pose security risks. Use the server's SafeArgs, SafeEnv and SafeVolumes
 // methods (in the runtime package), which filter those out.
 type ServerExecutionContext struct {
@@ -50,17 +48,9 @@ type ServerExecutionContext struct {
 	// RawVolumes holds the volume mappings as the file holds them.
 	RawVolumes VolumeExecutionContext `toml:"volumes,omitempty"`
 
-	// Args reports the command-line arguments with every variable reference resolved.
-	// NOTE: Use runtime.Server.SafeArgs() for filtered access when starting servers.
-	Args []string `toml:"-"`
-
-	// Env reports the environment variables with every value's references resolved.
-	// NOTE: Use runtime.Server.SafeEnv() for filtered access when starting servers.
-	Env map[string]string `toml:"-"`
-
-	// Volumes reports the volume mappings with every path's references resolved.
-	// NOTE: Use runtime.Server.SafeVolumes() for filtered access when starting servers.
-	Volumes VolumeExecutionContext `toml:"-"`
+	args    []string               `toml:"-"`
+	env     map[string]string      `toml:"-"`
+	volumes VolumeExecutionContext `toml:"-"`
 }
 
 // VolumeExecutionContext maps volume names to their host paths or named volumes.
@@ -97,9 +87,9 @@ func (c *ExecutionContextConfig) Get(name string) (ServerExecutionContext, bool)
 	if srv, ok := c.Servers[c.key(name)]; ok {
 		return ServerExecutionContext{
 			Name:       srv.Name,
-			Args:       slices.Clone(srv.Args),
-			Env:        maps.Clone(srv.Env),
-			Volumes:    maps.Clone(srv.Volumes),
+			args:       slices.Clone(srv.args),
+			env:        maps.Clone(srv.env),
+			volumes:    maps.Clone(srv.volumes),
 			RawArgs:    slices.Clone(srv.RawArgs),
 			RawEnv:     maps.Clone(srv.RawEnv),
 			RawVolumes: maps.Clone(srv.RawVolumes),
@@ -215,21 +205,20 @@ func (c *ExecutionContextConfig) Upsert(ec ServerExecutionContext) (UpsertResult
 	return op, nil
 }
 
-// Equals checks if this ServerExecutionContext is equal to another.
+// Args reports the command-line arguments with every variable reference resolved.
+func (s ServerExecutionContext) Args() []string {
+	return s.args
+}
+
+// Env reports the environment variables with every value's references resolved.
+func (s ServerExecutionContext) Env() map[string]string {
+	return s.env
+}
+
+// Equals reports whether this ServerExecutionContext holds the same stored form as another.
+// The resolved form follows from the stored form, so it carries no further difference.
 func (s *ServerExecutionContext) Equals(b ServerExecutionContext) bool {
 	if s.Name != b.Name {
-		return false
-	}
-
-	if !equalSlices(s.Args, b.Args) {
-		return false
-	}
-
-	if len(s.Env) != len(b.Env) || !maps.Equal(s.Env, b.Env) {
-		return false
-	}
-
-	if !maps.Equal(s.Volumes, b.Volumes) {
 		return false
 	}
 
@@ -253,11 +242,16 @@ func (s *ServerExecutionContext) IsEmpty() bool {
 	return len(s.RawArgs) == 0 && len(s.RawEnv) == 0 && len(s.RawVolumes) == 0
 }
 
+// Volumes reports the volume mappings with every path's references resolved.
+func (s ServerExecutionContext) Volumes() VolumeExecutionContext {
+	return s.volumes
+}
+
 // WithArgs returns the context holding the given command-line arguments, stored as given and reported
 // with every variable reference resolved.
 func (s ServerExecutionContext) WithArgs(args []string) ServerExecutionContext {
 	s.RawArgs = slices.Clone(args)
-	s.Args = expandedSlice(args)
+	s.args = expandedSlice(args)
 
 	return s
 }
@@ -266,7 +260,7 @@ func (s ServerExecutionContext) WithArgs(args []string) ServerExecutionContext {
 // with every value's references resolved.
 func (s ServerExecutionContext) WithEnv(env map[string]string) ServerExecutionContext {
 	s.RawEnv = maps.Clone(env)
-	s.Env = expandedMap(env)
+	s.env = expandedMap(env)
 
 	return s
 }
@@ -275,7 +269,7 @@ func (s ServerExecutionContext) WithEnv(env map[string]string) ServerExecutionCo
 // every path's references resolved.
 func (s ServerExecutionContext) WithVolumes(volumes VolumeExecutionContext) ServerExecutionContext {
 	s.RawVolumes = maps.Clone(volumes)
-	s.Volumes = expandedMap(volumes)
+	s.volumes = expandedMap(volumes)
 
 	return s
 }
@@ -357,9 +351,9 @@ func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 	// The decoder fills the stored fields, so the derived ones are computed from them here.
 	for name, server := range cfg.Servers {
 		server.Name = name
-		server.Args = expandedSlice(server.RawArgs)
-		server.Env = expandedMap(server.RawEnv)
-		server.Volumes = expandedMap(server.RawVolumes)
+		server.args = expandedSlice(server.RawArgs)
+		server.env = expandedMap(server.RawEnv)
+		server.volumes = expandedMap(server.RawVolumes)
 
 		cfg.Servers[name] = server
 	}

@@ -1,6 +1,7 @@
 package context
 
 import (
+	"maps"
 	"os"
 	"path/filepath"
 	"testing"
@@ -42,12 +43,12 @@ func TestUpsert_KeepsAReferenceTheFileHolds(t *testing.T) {
 
 	srv, ok := cfg.Get("github")
 	require.True(t, ok)
-	require.Equal(t, "resolved", srv.Env["TOKEN"], "the loader resolves a reference for the caller")
+	require.Equal(t, "resolved", srv.Env()["TOKEN"], "the loader resolves a reference for the caller")
 
-	srv.Env["UNRELATED"] = "1"
-	srv.RawEnv["UNRELATED"] = "1"
+	working := maps.Clone(srv.RawEnv)
+	working["UNRELATED"] = "1"
 
-	_, err = cfg.Upsert(srv)
+	_, err = cfg.Upsert(srv.WithEnv(working))
 	require.NoError(t, err)
 
 	saved, err := os.ReadFile(path)
