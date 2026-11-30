@@ -9,6 +9,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestAccessors_ReportACopy pins that a caller cannot change what a context stores by writing to a
+// value it reported.
+func TestAccessors_ReportACopy(t *testing.T) {
+	t.Parallel()
+
+	srv := ServerExecutionContext{Name: "github"}.
+		WithArgs([]string{"--kept"}).
+		WithEnv(map[string]string{"TOKEN": "kept"}).
+		WithVolumes(VolumeExecutionContext{"workspace": "/kept"})
+
+	srv.Args()[0] = "--changed"
+	srv.Env()["TOKEN"] = "changed"
+	srv.Volumes()["workspace"] = "/changed"
+
+	require.Equal(t, []string{"--kept"}, srv.Args())
+	require.Equal(t, map[string]string{"TOKEN": "kept"}, srv.Env())
+	require.Equal(t, VolumeExecutionContext{"workspace": "/kept"}, srv.Volumes())
+}
+
 func TestLoadOrInitExecutionContext(t *testing.T) {
 	t.Parallel()
 

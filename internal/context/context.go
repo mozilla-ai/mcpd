@@ -48,9 +48,9 @@ type ServerExecutionContext struct {
 	// RawVolumes holds the volume mappings as the file holds them.
 	RawVolumes VolumeExecutionContext `toml:"volumes,omitempty"`
 
-	args    []string               `toml:"-"`
-	env     map[string]string      `toml:"-"`
-	volumes VolumeExecutionContext `toml:"-"`
+	args    []string
+	env     map[string]string
+	volumes VolumeExecutionContext
 }
 
 // VolumeExecutionContext maps volume names to their host paths or named volumes.
@@ -205,19 +205,19 @@ func (c *ExecutionContextConfig) Upsert(ec ServerExecutionContext) (UpsertResult
 	return op, nil
 }
 
-// Args reports the command-line arguments with every variable reference resolved.
+// Args reports a copy of the command-line arguments with every variable reference resolved.
 func (s ServerExecutionContext) Args() []string {
-	return s.args
+	return slices.Clone(s.args)
 }
 
-// Env reports the environment variables with every value's references resolved.
+// Env reports a copy of the environment variables with every value's references resolved.
 func (s ServerExecutionContext) Env() map[string]string {
-	return s.env
+	return maps.Clone(s.env)
 }
 
 // Equals reports whether this ServerExecutionContext holds the same stored form as another.
 // The resolved form follows from the stored form, so it carries no further difference.
-func (s *ServerExecutionContext) Equals(b ServerExecutionContext) bool {
+func (s ServerExecutionContext) Equals(b ServerExecutionContext) bool {
 	if s.Name != b.Name {
 		return false
 	}
@@ -238,13 +238,13 @@ func (s *ServerExecutionContext) Equals(b ServerExecutionContext) bool {
 }
 
 // IsEmpty returns true if the ServerExecutionContext has no args, env vars, or volumes.
-func (s *ServerExecutionContext) IsEmpty() bool {
+func (s ServerExecutionContext) IsEmpty() bool {
 	return len(s.RawArgs) == 0 && len(s.RawEnv) == 0 && len(s.RawVolumes) == 0
 }
 
-// Volumes reports the volume mappings with every path's references resolved.
+// Volumes reports a copy of the volume mappings with every path's references resolved.
 func (s ServerExecutionContext) Volumes() VolumeExecutionContext {
-	return s.volumes
+	return maps.Clone(s.volumes)
 }
 
 // WithArgs returns the context holding the given command-line arguments, stored as given and reported
