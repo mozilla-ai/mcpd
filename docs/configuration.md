@@ -49,7 +49,7 @@ A tool name is matched exactly, apart from surrounding whitespace, because the M
 
 The `tools` allow list is matched the same way, so an entry written as `getcurrenttime` does not permit a tool the server reports as `getCurrentTime`. `mcpd config tools set` refuses a tool name that differs from the registry's own spelling, and records the name as the registry spells it.
 
-An allow list written by `mcpd` 0.7.0 or earlier holds lowercased tool names. Where a server spells a tool with any uppercase letter, the entry permits nothing and needs the server's spelling, which `mcpd config tools list` reports unchanged.
+An allow list written by `mcpd` 0.7.0 or earlier holds lowercased tool names. Where a server spells a tool with any uppercase letter, the entry permits nothing and needs the server's spelling. `mcpd config tools list myserver --all` reports the names the server offers, unchanged. Without `--all` the command reports the allow list you already hold, which is the lowercased spelling you are replacing.
 
 Two commands make that change, because `mcpd config tools set` adds an entry and removes none:
 
