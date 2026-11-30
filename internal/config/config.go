@@ -308,6 +308,12 @@ func serverIndex(servers []ServerEntry, name string) (int, error) {
 	}
 	slices.Sort(names)
 
+	// NOTE: Each candidate is quoted, or a name keeping surrounding whitespace reads the same as its
+	// trimmed sibling and cannot be told apart in the message.
+	for i, n := range names {
+		names[i] = "'" + n + "'"
+	}
+
 	return 0, fmt.Errorf(
 		"server '%s' matches more than one entry: %s, so name one of them exactly",
 		name,

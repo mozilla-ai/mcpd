@@ -1501,7 +1501,13 @@ func TestServer(t *testing.T) {
 		{
 			name:          "a name two entries hold under one key is refused",
 			supplied:      "GITHUB",
-			expectedError: "server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly",
+			expectedError: "server 'GITHUB' matches more than one entry: 'GitHub', 'github', so name one of them exactly",
+		},
+		{
+			// NOTE: The candidates are quoted, or the entry keeping whitespace reads the same as its sibling.
+			name:          "a candidate keeping whitespace is reported as the entry holds it",
+			supplied:      "PADDED",
+			expectedError: "server 'PADDED' matches more than one entry: ' padded', 'padded', so name one of them exactly",
 		},
 		{
 			name:          "a name no entry holds is reported",
