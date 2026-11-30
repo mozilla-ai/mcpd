@@ -147,6 +147,7 @@ args = ["--token=${REFERENCED_VALUE}", "--drop"]
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
 
+	require.NotContains(t, string(saved), "--drop", "the change reaches the file")
 	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
 	require.NotContains(t, string(saved), "resolved")
 }

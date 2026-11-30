@@ -147,6 +147,7 @@ TOKEN = "${REFERENCED_VALUE}"
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
 
+	require.Contains(t, string(saved), "UNRELATED", "the change reaches the file")
 	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
 	require.NotContains(t, string(saved), "resolved")
 }

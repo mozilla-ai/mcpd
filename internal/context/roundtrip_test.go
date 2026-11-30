@@ -48,14 +48,14 @@ func TestUpsert_KeepsAReferenceTheFileHolds(t *testing.T) {
 	working := maps.Clone(srv.RawEnv)
 	working["UNRELATED"] = "1"
 
-	_, err = cfg.Upsert(srv.WithEnv(working))
+	res, err := cfg.Upsert(srv.WithEnv(working))
 	require.NoError(t, err)
+	require.Equal(t, Updated, res)
 
 	saved, err := os.ReadFile(path)
 	require.NoError(t, err)
 
-	// NOTE: Asserting the reference is held is what fails if a resolved value reaches the file, so this
-	// test states no separate precondition.
+	require.Contains(t, string(saved), "UNRELATED", "the change reaches the file")
 	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
 	require.NotContains(t, string(saved), "resolved")
 }
