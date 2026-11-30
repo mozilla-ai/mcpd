@@ -517,6 +517,11 @@ func TestListCmd_SelectsTheEntryNamedExactly(t *testing.T) {
 		},
 	}
 
+	// NOTE: The two entries must share one name key, or an exact match is the only candidate and this
+	// test proves nothing.
+	_, err := config.Server(loader.servers, "GITHUB")
+	require.Error(t, err)
+
 	listCmd, err := NewListCmd(&internalcmd.BaseCmd{}, options.WithConfigLoader(loader))
 	require.NoError(t, err)
 

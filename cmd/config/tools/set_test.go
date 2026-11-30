@@ -743,6 +743,11 @@ func TestSetCmd_ChangesTheEntryNamedExactly(t *testing.T) {
 		},
 	}
 
+	// NOTE: The two entries must share one name key, or an exact match is the only candidate and this
+	// test proves nothing.
+	_, err := config.Server(cfg.servers, "GITHUB")
+	require.Error(t, err)
+
 	setCmd, err := NewSetCmd(&cmd.BaseCmd{},
 		cmdopts.WithConfigLoader(&mockLoaderForSet{cfg: cfg}),
 		cmdopts.WithRegistryBuilder(registryBuilder),

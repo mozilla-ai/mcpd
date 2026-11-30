@@ -196,6 +196,11 @@ func TestRemoveCmd_ChangesTheEntryNamedExactly(t *testing.T) {
 		},
 	}
 
+	// NOTE: The two entries must share one name key, or an exact match is the only candidate and this
+	// test proves nothing.
+	_, err := config.Server(cfg.servers, "GITHUB")
+	require.Error(t, err)
+
 	removeCmd, err := NewRemoveCmd(&cmd.BaseCmd{}, cmdopts.WithConfigLoader(&mockLoaderForRemove{cfg: cfg}))
 	require.NoError(t, err)
 

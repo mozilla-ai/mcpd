@@ -682,6 +682,11 @@ func TestKey_SelectsAStoredKeyHeldExactly(t *testing.T) {
 		},
 	}
 
+	// NOTE: The fixture must hold a name both with and without surrounding whitespace, or trimming the
+	// supplied name first would satisfy every case.
+	require.Contains(t, cfg.Servers, " github")
+	require.Contains(t, cfg.Servers, "github")
+
 	for stored := range cfg.Servers {
 		require.Equal(t, stored, cfg.key(stored), "a stored key must select itself")
 	}
