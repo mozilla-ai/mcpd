@@ -460,6 +460,26 @@ func TestEnsureAtLeastRegularDirErrorMessages(t *testing.T) {
 	require.ErrorContains(t, err, tooOpen)
 }
 
+func TestSecureTempDir(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+
+	dir, err := SecureTempDir(parent, "mcpd-test-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	require.Equal(t, parent, filepath.Dir(dir))
+	info, err := os.Lstat(dir)
+	require.NoError(t, err)
+	require.True(t, info.IsDir())
+
+	other, err := SecureTempDir(parent, "mcpd-test-*")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(other) })
+	require.NotEqual(t, dir, other, "each call must get its own directory")
+}
+
 func TestDiscoverExecutables(t *testing.T) {
 	t.Parallel()
 

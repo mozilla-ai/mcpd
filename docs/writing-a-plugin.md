@@ -29,7 +29,7 @@ For background, see
 `mcpd` owns the process lifecycle. It executes the plugin binary with two flags:
 
 ```bash
-/path/to/plugins/jwt-auth --address /tmp/plugin-jwt-auth-1.sock --network unix
+/path/to/plugins/jwt-auth --address /tmp/mcpd-plugins-1234567890/jwt-auth-1.sock --network unix
 ```
 
 The plugin is responsible for creating and listening on that socket. `mcpd` polls the address
@@ -47,6 +47,30 @@ needs checking, then caches the result. A plugin must still implement it.
 If the socket does not accept a connection within the start timeout (10 seconds by default), the
 process is killed and the plugin fails to load. Listen on the socket before doing any slow
 initialisation work.
+
+### Socket Directory and Peer Check
+
+`mcpd` makes one socket directory for its plugins under the system temporary directory (`$TMPDIR`,
+or `/tmp` when it is not set), and every plugin in a run gets a socket inside it. Only the user
+that runs `mcpd` can open the directory. `mcpd` removes it when the plugins stop, where it can. A
+directory can survive if `mcpd` is killed.
+
+On a platform without POSIX file permissions, `mcpd` can neither establish that the directory is
+private nor identify the listening process. It logs a warning and starts the plugins anyway. On
+such a machine, treat a plugin socket as reachable by anything else running there.
+
+On each connection to the socket, `mcpd` checks the user of the process that listens, where the
+operating system can report it. That user must be the user that runs `mcpd`. If the check fails,
+`mcpd` closes the connection.
+
+The directory and the check keep other users on the machine away from plugin sockets. They do not
+separate one plugin from another, because every plugin runs as the same user as `mcpd` and can
+therefore reach any socket in the directory. Install only plugins you trust to run as yourself.
+
+- A plugin can serve from a child process, as long as the child runs as the same user.
+- The socket path can be at most 103 bytes. To make the path fit, `mcpd` shortens the plugin name
+  in the socket file name, or leaves it out. If the path is still too long, the plugin does not
+  start. Set `TMPDIR` to a shorter directory.
 
 {% hint style="info" %}
 **This is not hashicorp/go-plugin**

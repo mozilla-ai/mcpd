@@ -66,15 +66,23 @@ const (
 
 	// unixSocketIDRange is the range for unique socket file IDs.
 	unixSocketIDRange = 1000000
-)
 
-const (
+	// maxUnixSocketPathLen is the longest unix socket path that mcpd accepts.
+	// The macOS sun_path field holds 104 bytes, including the closing NUL.
+	maxUnixSocketPathLen = 103
+
+	// socketDirPattern is the os.MkdirTemp pattern for the plugin socket directory.
+	socketDirPattern = "mcpd-plugins-*"
+
+	// networkUnix is the network name for a Unix socket.
 	networkUnix = "unix"
-)
 
-const (
+	// unixSchemePrefix is the gRPC target prefix for a Unix socket address.
 	unixSchemePrefix = "unix://"
 )
+
+// errSocketPathTooLong is returned when a plugin socket path is longer than maxUnixSocketPathLen.
+var errSocketPathTooLong = errors.New("plugin socket path is too long")
 
 // Manager manages plugin processes and provides middleware for HTTP request/response processing.
 // It starts plugins, maintains process control, and can force kill them at any time.
@@ -89,6 +97,10 @@ type Manager struct {
 	pipeline     *pipeline
 	startTimeout time.Duration
 	callTimeout  time.Duration
+
+	// socketDir is the directory that holds this run's plugin sockets.
+	// Guarded by mu.
+	socketDir string
 
 	// addressCounter is used to generate unique addresses for plugins.
 	addressCounter atomic.Uint64
@@ -201,6 +213,7 @@ func (m *Manager) StartPlugins(ctx context.Context) (func(http.Handler) http.Han
 
 // StopPlugins stops all running plugins.
 // Force kills any that don't stop gracefully within the timeout.
+// Then it removes the plugin socket directory.
 func (m *Manager) StopPlugins() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -215,6 +228,8 @@ func (m *Manager) StopPlugins() error {
 
 	// Clear the plugins map (remove all).
 	m.plugins = make(map[string]*runningPlugin)
+
+	m.removeSocketDir()
 
 	if len(errs) != 0 {
 		return fmt.Errorf("errors stopping plugins: %w", errors.Join(errs...))
@@ -400,6 +415,29 @@ func (m *Manager) discoverPlugins(allowed map[string]struct{}) (map[string]strin
 	return plugins, nil
 }
 
+// ensureSocketDir returns this run's socket directory, creating it on first use.
+//
+// NOTE: The caller must hold mu.
+func (m *Manager) ensureSocketDir() (string, error) {
+	if m.socketDir != "" {
+		return m.socketDir, nil
+	}
+
+	dir, err := files.SecureTempDir(os.TempDir(), socketDirPattern)
+	if err != nil {
+		return "", fmt.Errorf("could not prepare the plugin socket directory: %w", err)
+	}
+
+	if !files.VerifiesDirPrivacy {
+		m.logger.Warn("cannot verify that the plugin socket directory is private on this platform",
+			"dir", dir)
+	}
+
+	m.logger.Debug("created plugin socket directory", "dir", dir)
+	m.socketDir = dir
+	return dir, nil
+}
+
 // formatDialAddress formats the address for gRPC dialing based on network type.
 func (m *Manager) formatDialAddress(network, address string) string {
 	if network == networkUnix {
@@ -408,23 +446,84 @@ func (m *Manager) formatDialAddress(network, address string) string {
 	return address
 }
 
-// generateAddress returns a unique Unix socket address for the given plugin.
-func (m *Manager) generateAddress(pluginName string) (addr, network string) {
-	id := m.addressCounter.Add(1)
+// generateAddress returns a unique Unix socket address in dir for the plugin pluginName.
+func (m *Manager) generateAddress(dir string, pluginName string) (addr, network string, err error) {
+	addr, err = socketAddress(dir, pluginName, m.addressCounter.Add(1))
+	if err != nil {
+		return "", "", err
+	}
 
-	name := strings.ReplaceAll(pluginName, " ", "-")
-	addr = filepath.Join(os.TempDir(), fmt.Sprintf("plugin-%s-%d.sock", name, id%unixSocketIDRange))
-	return addr, networkUnix
+	return addr, networkUnix, nil
+}
+
+// removeSocketDir removes the plugin socket directory and its contents.
+// The next plugin start creates a new directory.
+//
+// NOTE: The caller must hold mu.
+func (m *Manager) removeSocketDir() {
+	if m.socketDir == "" {
+		return
+	}
+
+	if err := os.RemoveAll(m.socketDir); err != nil {
+		m.logger.Warn("failed to remove plugin socket directory", "dir", m.socketDir, "error", err)
+	}
+	m.socketDir = ""
+}
+
+// socketAddress returns the Unix socket address in dir for the plugin pluginName, numbered id.
+// The file name starts with the plugin name, shortened or left out so the address fits
+// maxUnixSocketPathLen.
+// It returns errSocketPathTooLong when dir alone leaves no room for a socket file.
+//
+// NOTE: The address is always directly inside dir, whatever pluginName holds.
+func socketAddress(dir string, pluginName string, id uint64) (string, error) {
+	file := fmt.Sprintf("%d.sock", id%unixSocketIDRange)
+
+	bare := filepath.Join(dir, file)
+	if len(bare) > maxUnixSocketPathLen {
+		return "", fmt.Errorf(
+			"%w: '%s' is %d bytes, the limit is %d bytes: set TMPDIR to a shorter directory",
+			errSocketPathTooLong,
+			bare,
+			len(bare),
+			maxUnixSocketPathLen,
+		)
+	}
+
+	// Shorten the name until the whole address fits, so the limit is checked on what is returned.
+	name := strings.ReplaceAll(filepath.Base(pluginName), " ", "-")
+	for name != "" {
+		addr := filepath.Join(dir, name+"-"+file)
+		if len(addr) <= maxUnixSocketPathLen {
+			return addr, nil
+		}
+
+		// Cutting bytes can split a rune, so drop the partial one.
+		name = strings.ToValidUTF8(name[:len(name)-1], "")
+	}
+
+	return bare, nil
 }
 
 // startPlugin launches a plugin binary, connects to it, and returns a Plugin instance.
 // The manager maintains control of the process and can kill it at any time.
+//
+// NOTE: The caller must hold mu.
 func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath string) (*runningPlugin, error) {
 	// Create logger per plugin.
 	l := m.logger.Named(name)
 	l.Info("starting plugin", "path", binaryPath)
 
-	address, network := m.generateAddress(filepath.Base(binaryPath))
+	dir, err := m.ensureSocketDir()
+	if err != nil {
+		return nil, err
+	}
+
+	address, network, err := m.generateAddress(dir, name)
+	if err != nil {
+		return nil, err
+	}
 	l.Debug("transport selected", "network", network, "address", address)
 
 	cmd := exec.CommandContext(ctx, binaryPath, "--address", address, "--network", network)
@@ -478,6 +577,13 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 		if success {
 			return
 		}
+		// Close the connection before mcpd reaps the plugin, so gRPC cannot
+		// redial a socket that is about to be removed.
+		if conn != nil {
+			if closeErr := conn.Close(); closeErr != nil {
+				l.Warn("failed to close plugin connection", "error", closeErr)
+			}
+		}
 		if killErr := killProcessGroup(cmd); killErr != nil && !errors.Is(killErr, os.ErrProcessDone) {
 			l.Warn("failed to kill plugin process", "error", killErr)
 		}
@@ -496,11 +602,6 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 		case <-time.After(pluginReapTimeout):
 			l.Warn("timed out waiting to reap plugin process, a descendant may still hold its stdout/stderr open")
 		}
-		if conn != nil {
-			if closeErr := conn.Close(); closeErr != nil {
-				l.Warn("failed to close plugin connection", "error", closeErr)
-			}
-		}
 		if network == networkUnix {
 			if rmErr := os.Remove(address); rmErr != nil && !os.IsNotExist(rmErr) {
 				l.Warn("failed to remove plugin socket", "error", rmErr)
@@ -513,13 +614,21 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 
 	dialAddr := m.formatDialAddress(network, address)
 
-	if err := m.waitForSocket(dialCtx, network, address); err != nil {
+	// The readiness probe and every gRPC connection use this dialer, so mcpd checks the user of
+	// the listening process on each connection. Plugins all run as that user, so the check
+	// separates mcpd from other users and not one plugin from another.
+	dialer := newPeerDialer(l, address)
+
+	if err := m.waitForSocket(dialCtx, dialer.dial); err != nil {
+		if errors.Is(err, errPeerIdentity) {
+			return nil, err
+		}
 		return nil, fmt.Errorf("plugin didn't start in time: %w", err)
 	}
 
-	var err error
 	conn, err = grpc.NewClient(dialAddr,
 		grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(dialer.contextDialer),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("failed to connect to plugin: %w", err)
@@ -564,8 +673,9 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 	}, nil
 }
 
-// waitForSocket polls the network address until it's ready or the context times out.
-func (m *Manager) waitForSocket(ctx context.Context, network, address string) error {
+// waitForSocket calls dial until a connection succeeds or the context ends.
+// It returns at once if dial returns an error that wraps errPeerIdentity.
+func (m *Manager) waitForSocket(ctx context.Context, dial func(context.Context) (net.Conn, error)) error {
 	ticker := time.NewTicker(socketPollInterval)
 	defer ticker.Stop()
 
@@ -574,10 +684,15 @@ func (m *Manager) waitForSocket(ctx context.Context, network, address string) er
 		case <-ctx.Done():
 			return ctx.Err()
 		case <-ticker.C:
-			conn, err := net.DialTimeout(network, address, socketDialTimeout)
+			attemptCtx, cancel := context.WithTimeout(ctx, socketDialTimeout)
+			conn, err := dial(attemptCtx)
+			cancel()
 			if err == nil {
 				_ = conn.Close()
 				return nil
+			}
+			if errors.Is(err, errPeerIdentity) {
+				return err
 			}
 		}
 	}
