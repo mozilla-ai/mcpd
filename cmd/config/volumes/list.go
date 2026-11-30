@@ -36,7 +36,9 @@ func NewListCmd(baseCmd *cmd.BaseCmd, opt ...cmdopts.CmdOption) (*cobra.Command,
 		Use:   "list <server-name>",
 		Short: "List configured volume mappings for a server",
 		Long: "List configured volume mappings for an MCP server from the " +
-			"runtime context configuration file (e.g. " + flags.RuntimeFile + ").",
+			"runtime context configuration file (e.g. " + flags.RuntimeFile + "). " +
+			"Paths are shown as the file holds them, so a `${VAR}` reference is shown as " +
+			"written rather than resolved.",
 		RunE: c.run,
 		Args: cobra.ExactArgs(1),
 	}
@@ -68,7 +70,7 @@ func (c *listCmd) run(cobraCmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to write output: %w", err)
 	}
 
-	if len(server.Volumes) == 0 {
+	if len(server.RawVolumes) == 0 {
 		if _, err := fmt.Fprintln(out, "  (No volumes set)"); err != nil {
 			return fmt.Errorf("failed to write output: %w", err)
 		}
@@ -76,11 +78,11 @@ func (c *listCmd) run(cobraCmd *cobra.Command, args []string) error {
 	}
 
 	// Sort keys for deterministic output.
-	keys := slices.Collect(maps.Keys(server.Volumes))
+	keys := slices.Collect(maps.Keys(server.RawVolumes))
 	slices.Sort(keys)
 
 	for _, k := range keys {
-		if _, err := fmt.Fprintf(out, "  %s = %s\n", k, server.Volumes[k]); err != nil {
+		if _, err := fmt.Fprintf(out, "  %s = %s\n", k, server.RawVolumes[k]); err != nil {
 			return fmt.Errorf("failed to write output: %w", err)
 		}
 	}

@@ -42,7 +42,7 @@ func TestListCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
 					Name: "filesystem",
-					Volumes: context.VolumeExecutionContext{
+					RawVolumes: context.VolumeExecutionContext{
 						"workspace": "/Users/foo/repos/mcpd",
 					},
 				},
@@ -55,7 +55,7 @@ func TestListCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
 					Name: "filesystem",
-					Volumes: context.VolumeExecutionContext{
+					RawVolumes: context.VolumeExecutionContext{
 						"workspace": "/Users/foo/repos",
 						"data":      "my-named-volume",
 						"gdrive":    "/mcp/gdrive",
@@ -69,8 +69,8 @@ func TestListCmd_run(t *testing.T) {
 			serverName: "filesystem",
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
-					Name:    "filesystem",
-					Volumes: context.VolumeExecutionContext{},
+					Name:       "filesystem",
+					RawVolumes: context.VolumeExecutionContext{},
 				},
 			},
 			expectedOutput: "Volumes for 'filesystem':\n  (No volumes set)",

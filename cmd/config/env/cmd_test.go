@@ -216,3 +216,29 @@ func TestListCmd_ReportsTheKeyHeldExactly(t *testing.T) {
 	require.Contains(t, output.String(), "padded")
 	require.NotContains(t, output.String(), "trimmed")
 }
+
+func TestListCmd_ReportsTheTextTheFileHolds(t *testing.T) {
+	t.Setenv("REFERENCED_VALUE", "resolved")
+
+	// NOTE: The execution context refuses to save into a directory other users can read.
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+
+	path := filepath.Join(dir, "secrets.toml")
+	content := `[servers.github.env]
+TOKEN = "${REFERENCED_VALUE}"
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	c, err := NewListCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
+	require.NoError(t, err)
+
+	var output bytes.Buffer
+	c.SetOut(&output)
+	c.SetErr(&output)
+	c.SetArgs([]string{"github"})
+
+	require.NoError(t, c.Execute())
+	require.Contains(t, output.String(), "${REFERENCED_VALUE}")
+	require.NotContains(t, output.String(), "resolved")
+}
