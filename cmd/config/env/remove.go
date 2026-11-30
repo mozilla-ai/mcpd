@@ -73,13 +73,13 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 	}
 	res, err := cfg.Upsert(serverCtx)
 	if err != nil {
-		return fmt.Errorf("error removing environment variables for server '%s': %w", serverName, err)
+		return fmt.Errorf("error removing environment variables for server '%s': %w", serverCtx.Name, err)
 	}
 
 	if _, err := fmt.Fprintf(
 		cmd.OutOrStdout(),
 		"✓ Environment variables removed for server '%s' (operation: %s): %v\n",
-		serverName,
+		serverCtx.Name,
 		string(res),
 		slices.Collect(maps.Keys(envMap)),
 	); err != nil {

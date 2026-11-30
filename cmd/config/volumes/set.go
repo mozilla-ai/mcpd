@@ -108,7 +108,8 @@ func (c *setCmd) run(cobraCmd *cobra.Command, args []string) error {
 	// Get returns a value copy; safe to modify.
 	server, exists := cfg.Get(serverName)
 	if !exists {
-		server.Name = serverName
+		// NOTE: A new entry is stored under the trimmed name, so it is named that way here to report it.
+		server.Name = strings.TrimSpace(serverName)
 	}
 
 	working := maps.Clone(server.RawVolumes)
@@ -121,7 +122,7 @@ func (c *setCmd) run(cobraCmd *cobra.Command, args []string) error {
 
 	res, err := cfg.Upsert(server)
 	if err != nil {
-		return fmt.Errorf("error setting volumes for server '%s': %w", serverName, err)
+		return fmt.Errorf("error setting volumes for server '%s': %w", server.Name, err)
 	}
 
 	volumeNames := slices.Collect(maps.Keys(volumeMap))
@@ -132,9 +133,9 @@ func (c *setCmd) run(cobraCmd *cobra.Command, args []string) error {
 	var msg string
 	switch res {
 	case context.Noop:
-		msg = fmt.Sprintf("No changes — volumes already match for server '%s': %v", serverName, volumeNames)
+		msg = fmt.Sprintf("No changes — volumes already match for server '%s': %v", server.Name, volumeNames)
 	default:
-		msg = fmt.Sprintf("✓ Volumes set for server '%s' (operation: %s): %v", serverName, string(res), volumeNames)
+		msg = fmt.Sprintf("✓ Volumes set for server '%s' (operation: %s): %v", server.Name, string(res), volumeNames)
 	}
 
 	if _, err := fmt.Fprintln(out, msg); err != nil {

@@ -63,7 +63,7 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 
 	out := cmd.OutOrStdout()
 
-	if _, err := fmt.Fprintf(out, "Environment variables for '%s':\n", serverName); err != nil {
+	if _, err := fmt.Fprintf(out, "Environment variables for '%s':\n", server.Name); err != nil {
 		return fmt.Errorf("failed to write output: %w", err)
 	}
 

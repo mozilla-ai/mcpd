@@ -81,12 +81,12 @@ func (c *clearCmd) run(cobraCmd *cobra.Command, args []string) error {
 
 	res, err := cfg.Upsert(server)
 	if err != nil {
-		return fmt.Errorf("error clearing volumes for server '%s': %w", serverName, err)
+		return fmt.Errorf("error clearing volumes for server '%s': %w", server.Name, err)
 	}
 
 	if _, err := fmt.Fprintf(
 		cobraCmd.OutOrStdout(),
-		"✓ Volumes cleared for server '%s' (operation: %s)\n", serverName, string(res),
+		"✓ Volumes cleared for server '%s' (operation: %s)\n", server.Name, string(res),
 	); err != nil {
 		return fmt.Errorf("failed to write output: %w", err)
 	}

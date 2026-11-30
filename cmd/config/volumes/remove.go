@@ -117,7 +117,7 @@ func (c *removeCmd) run(cobraCmd *cobra.Command, args []string) error {
 
 	res, err := cfg.Upsert(server)
 	if err != nil {
-		return fmt.Errorf("error removing volumes for server '%s': %w", serverName, err)
+		return fmt.Errorf("error removing volumes for server '%s': %w", server.Name, err)
 	}
 
 	sorted := slices.Clone(volumeNames)
@@ -128,9 +128,9 @@ func (c *removeCmd) run(cobraCmd *cobra.Command, args []string) error {
 	var msg string
 	switch res {
 	case context.Noop:
-		msg = fmt.Sprintf("No changes — specified volumes not present on server '%s': %v", serverName, sorted)
+		msg = fmt.Sprintf("No changes — specified volumes not present on server '%s': %v", server.Name, sorted)
 	default:
-		msg = fmt.Sprintf("✓ Volumes removed for server '%s' (operation: %s): %v", serverName, string(res), sorted)
+		msg = fmt.Sprintf("✓ Volumes removed for server '%s' (operation: %s): %v", server.Name, string(res), sorted)
 	}
 
 	if _, err := fmt.Fprintln(out, msg); err != nil {

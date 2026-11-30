@@ -73,12 +73,12 @@ func (c *ClearCmd) run(cmd *cobra.Command, args []string) error {
 	s.Env = make(map[string]string)
 	res, err := cfg.Upsert(s)
 	if err != nil {
-		return fmt.Errorf("error clearing environment variables for server '%s': %w", serverName, err)
+		return fmt.Errorf("error clearing environment variables for server '%s': %w", s.Name, err)
 	}
 
 	if _, err := fmt.Fprintf(
 		cmd.OutOrStdout(),
-		"✓ Environment variables cleared for server '%s' (operation: %s)\n", serverName, string(res),
+		"✓ Environment variables cleared for server '%s' (operation: %s)\n", s.Name, string(res),
 	); err != nil {
 		return err
 	}

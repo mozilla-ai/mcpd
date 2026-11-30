@@ -115,6 +115,60 @@ func TestCommands_ChangeTheKeyHeldExactly(t *testing.T) {
 	}
 }
 
+func TestCommands_ReportTheStoredName(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name   string
+		newCmd func(*cmd.BaseCmd, ...cmdopts.CmdOption) (*cobra.Command, error)
+		args   []string
+	}{
+		{
+			name:   "clear",
+			newCmd: NewClearCmd,
+			args:   []string{"github ", "--force"},
+		},
+		{
+			name:   "list",
+			newCmd: NewListCmd,
+			args:   []string{"github "},
+		},
+		{
+			name:   "remove",
+			newCmd: NewRemoveCmd,
+			args:   []string{"github ", "--", "--workspace"},
+		},
+		{
+			name:   "set",
+			newCmd: NewSetCmd,
+			args:   []string{"github ", "--", "--workspace=/changed"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := writeContext(t)
+
+			c, err := tc.newCmd(&cmd.BaseCmd{}, cmdopts.WithContextLoader(contextLoader{path: path}))
+			require.NoError(t, err)
+
+			var output bytes.Buffer
+			c.SetOut(&output)
+			c.SetErr(&output)
+			c.SetArgs(tc.args)
+
+			require.NoError(t, c.Execute())
+
+			// NOTE: The supplied name keeps a trailing space the stored key does not, so a report of the
+			// supplied name reads as a key no entry holds.
+			require.Contains(t, output.String(), "'github'")
+			require.NotContains(t, output.String(), "'github '")
+		})
+	}
+}
+
 func TestListCmd_ReportsTheKeyHeldExactly(t *testing.T) {
 	t.Parallel()
 

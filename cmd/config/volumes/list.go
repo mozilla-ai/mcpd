@@ -64,7 +64,7 @@ func (c *listCmd) run(cobraCmd *cobra.Command, args []string) error {
 
 	out := cobraCmd.OutOrStdout()
 
-	if _, err := fmt.Fprintf(out, "Volumes for '%s':\n", serverName); err != nil {
+	if _, err := fmt.Fprintf(out, "Volumes for '%s':\n", server.Name); err != nil {
 		return fmt.Errorf("failed to write output: %w", err)
 	}
 
