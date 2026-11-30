@@ -72,15 +72,15 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 		server.Name = strings.TrimSpace(serverName)
 	}
 
-	// Ensure the map is initialized, in case it didn't exist before.
-	if server.Env == nil {
-		server.Env = map[string]string{}
+	working := maps.Clone(server.RawEnv)
+	if working == nil {
+		working = map[string]string{}
 	}
 
-	// Merge or overwrite environment variables
-	for k, v := range envMap {
-		server.Env[k] = v
-	}
+	// Merge or overwrite environment variables.
+	maps.Copy(working, envMap)
+
+	server = server.WithEnv(working)
 
 	res, err := cfg.Upsert(server)
 	if err != nil {

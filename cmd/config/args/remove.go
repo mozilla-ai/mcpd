@@ -78,10 +78,11 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 	}
 
 	toRemove := slices.Collect(maps.Keys(argMap))
-	filtered := config.RemoveMatchingFlags(serverCtx.Args, toRemove)
+	filtered := config.RemoveMatchingFlags(serverCtx.RawArgs, toRemove)
 
 	// Update the args, and the server.
-	serverCtx.Args = filtered
+	serverCtx = serverCtx.WithArgs(filtered)
+
 	res, err := cfg.Upsert(serverCtx)
 	if err != nil {
 		return fmt.Errorf("error removing arguments for server '%s': %w", serverCtx.Name, err)

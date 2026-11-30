@@ -105,14 +105,44 @@ func TestCommands_ChangeTheKeyHeldExactly(t *testing.T) {
 			servers := readContext(t, path)
 
 			if tc.wantPaddedArgs == nil {
-				require.Empty(t, servers[" github"].Args)
+				require.Empty(t, servers[" github"].RawArgs)
 			} else {
-				require.Equal(t, tc.wantPaddedArgs, servers[" github"].Args)
+				require.Equal(t, tc.wantPaddedArgs, servers[" github"].RawArgs)
 			}
 
-			require.Equal(t, []string{"--trimmed"}, servers["github"].Args)
+			require.Equal(t, []string{"--trimmed"}, servers["github"].RawArgs)
 		})
 	}
+}
+
+func TestCommands_KeepAReferenceTheFileHolds(t *testing.T) {
+	t.Setenv("REFERENCED_VALUE", "resolved")
+
+	// NOTE: The execution context refuses to save into a directory other users can read.
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+
+	path := filepath.Join(dir, "secrets.toml")
+	content := `[servers.github]
+args = ["--token=${REFERENCED_VALUE}", "--drop"]
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	c, err := NewRemoveCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
+	require.NoError(t, err)
+
+	var output bytes.Buffer
+	c.SetOut(&output)
+	c.SetErr(&output)
+	c.SetArgs([]string{"github", "--", "--drop"})
+
+	require.NoError(t, c.Execute())
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
+	require.NotContains(t, string(saved), "resolved")
 }
 
 func TestCommands_ReportTheStoredName(t *testing.T) {

@@ -131,9 +131,9 @@ func TestUpsert(t *testing.T) {
 			name:     "new empty",
 			existing: nil,
 			input: ServerExecutionContext{
-				Name: "foo",
-				Args: []string{},
-				Env:  map[string]string{},
+				Name:    "foo",
+				RawArgs: []string{},
+				RawEnv:  map[string]string{},
 			},
 			expectedResult: Noop,
 			verify: func(t *testing.T, cfg *ExecutionContextConfig, path string) {
@@ -147,16 +147,16 @@ func TestUpsert(t *testing.T) {
 			name:     "new non empty",
 			existing: nil,
 			input: ServerExecutionContext{
-				Name: "bar",
-				Args: []string{"--foo"},
-				Env:  map[string]string{"KEY": "VAL"},
+				Name:    "bar",
+				RawArgs: []string{"--foo"},
+				RawEnv:  map[string]string{"KEY": "VAL"},
 			},
 			expectedResult: Created,
 			verify: func(t *testing.T, cfg *ExecutionContextConfig, path string) {
 				got, exists := cfg.Servers["bar"]
 				require.True(t, exists)
-				require.Equal(t, []string{"--foo"}, got.Args)
-				require.Equal(t, map[string]string{"KEY": "VAL"}, got.Env)
+				require.Equal(t, []string{"--foo"}, got.RawArgs)
+				require.Equal(t, map[string]string{"KEY": "VAL"}, got.RawEnv)
 				fi, err := os.Stat(path)
 				require.NoError(t, err)
 				require.Greater(t, fi.Size(), int64(0))
@@ -166,15 +166,15 @@ func TestUpsert(t *testing.T) {
 			name: "existing same",
 			existing: map[string]ServerExecutionContext{
 				"baz": {
-					Name: "baz",
-					Args: []string{"--bar"},
-					Env:  map[string]string{"DEBUG": "1"},
+					Name:    "baz",
+					RawArgs: []string{"--bar"},
+					RawEnv:  map[string]string{"DEBUG": "1"},
 				},
 			},
 			input: ServerExecutionContext{
-				Name: "baz",
-				Args: []string{"--bar"},
-				Env:  map[string]string{"DEBUG": "1"},
+				Name:    "baz",
+				RawArgs: []string{"--bar"},
+				RawEnv:  map[string]string{"DEBUG": "1"},
 			},
 			expectedResult: Noop,
 			verify: func(t *testing.T, cfg *ExecutionContextConfig, path string) {
@@ -187,20 +187,20 @@ func TestUpsert(t *testing.T) {
 			name: "existing updated",
 			existing: map[string]ServerExecutionContext{
 				"baz": {
-					Name: "baz",
-					Args: []string{"--bar"},
-					Env:  map[string]string{"DEBUG": "1"},
+					Name:    "baz",
+					RawArgs: []string{"--bar"},
+					RawEnv:  map[string]string{"DEBUG": "1"},
 				},
 			},
 			input: ServerExecutionContext{
-				Name: "baz",
-				Args: []string{"--bar", "--extra"},
-				Env:  map[string]string{"DEBUG": "1"},
+				Name:    "baz",
+				RawArgs: []string{"--bar", "--extra"},
+				RawEnv:  map[string]string{"DEBUG": "1"},
 			},
 			expectedResult: Updated,
 			verify: func(t *testing.T, cfg *ExecutionContextConfig, path string) {
 				got := cfg.Servers["baz"]
-				require.Equal(t, []string{"--bar", "--extra"}, got.Args)
+				require.Equal(t, []string{"--bar", "--extra"}, got.RawArgs)
 				fi, err := os.Stat(path)
 				require.NoError(t, err)
 				require.Greater(t, fi.Size(), int64(0))
@@ -210,15 +210,15 @@ func TestUpsert(t *testing.T) {
 			name: "existing cleared",
 			existing: map[string]ServerExecutionContext{
 				"baz": {
-					Name: "baz",
-					Args: []string{"--bar"},
-					Env:  map[string]string{"DEBUG": "1"},
+					Name:    "baz",
+					RawArgs: []string{"--bar"},
+					RawEnv:  map[string]string{"DEBUG": "1"},
 				},
 			},
 			input: ServerExecutionContext{
-				Name: "baz",
-				Args: []string{},
-				Env:  map[string]string{},
+				Name:    "baz",
+				RawArgs: []string{},
+				RawEnv:  map[string]string{},
 			},
 			expectedResult: Deleted,
 			verify: func(t *testing.T, cfg *ExecutionContextConfig, path string) {
@@ -281,16 +281,16 @@ func TestUpsert_UpdatesTheEntryItFound(t *testing.T) {
 	cfg := &ExecutionContextConfig{
 		Servers: map[string]ServerExecutionContext{
 			"github": {
-				Name: "github",
-				Env:  map[string]string{"TOKEN": "old"},
+				Name:   "github",
+				RawEnv: map[string]string{"TOKEN": "old"},
 			},
 		},
 		filePath: path,
 	}
 
 	result, err := cfg.Upsert(ServerExecutionContext{
-		Name: "GitHub",
-		Env:  map[string]string{"TOKEN": "new"},
+		Name:   "GitHub",
+		RawEnv: map[string]string{"TOKEN": "new"},
 	})
 	require.NoError(t, err)
 	require.Equal(t, Updated, result)
@@ -298,7 +298,7 @@ func TestUpsert_UpdatesTheEntryItFound(t *testing.T) {
 	require.Len(t, cfg.Servers, 1)
 	require.Contains(t, cfg.Servers, "github")
 	require.Equal(t, "github", cfg.Servers["github"].Name)
-	require.Equal(t, map[string]string{"TOKEN": "new"}, cfg.Servers["github"].Env)
+	require.Equal(t, map[string]string{"TOKEN": "new"}, cfg.Servers["github"].RawEnv)
 }
 
 // TestLoadExecutionContextConfig_VariableExpansion tests that ${VAR} references are expanded at load time.
@@ -651,20 +651,22 @@ func TestUpsert_WritesToTheEntryGetReturns(t *testing.T) {
 		cfg := &ExecutionContextConfig{
 			filePath: filepath.Join(dir, "secrets.toml"),
 			Servers: map[string]ServerExecutionContext{
-				"github": {Name: "github", Env: map[string]string{"TOKEN": "lower"}},
-				"GitHub": {Name: "GitHub", Env: map[string]string{"TOKEN": "mixed"}},
+				"github": {Name: "github", RawEnv: map[string]string{"TOKEN": "lower"}},
+				"GitHub": {Name: "GitHub", RawEnv: map[string]string{"TOKEN": "mixed"}},
 			},
 		}
 
 		srv, ok := cfg.Get("github")
 		require.True(t, ok)
 
-		srv.Env["ADDED"] = "value"
-		_, err := cfg.Upsert(srv)
+		working := maps.Clone(srv.RawEnv)
+		working["ADDED"] = "value"
+
+		_, err := cfg.Upsert(srv.WithEnv(working))
 		require.NoError(t, err)
 
-		require.Equal(t, map[string]string{"TOKEN": "lower", "ADDED": "value"}, cfg.Servers["github"].Env)
-		require.Equal(t, map[string]string{"TOKEN": "mixed"}, cfg.Servers["GitHub"].Env)
+		require.Equal(t, map[string]string{"TOKEN": "lower", "ADDED": "value"}, cfg.Servers["github"].RawEnv)
+		require.Equal(t, map[string]string{"TOKEN": "mixed"}, cfg.Servers["GitHub"].RawEnv)
 	}
 }
 
@@ -704,20 +706,22 @@ func TestUpsert_WritesToTheEntryGetReturnsForAPaddedKey(t *testing.T) {
 		cfg := &ExecutionContextConfig{
 			filePath: filepath.Join(dir, "secrets.toml"),
 			Servers: map[string]ServerExecutionContext{
-				" github": {Name: " github", Env: map[string]string{"TOKEN": "padded"}},
-				"github":  {Name: "github", Env: map[string]string{"TOKEN": "plain"}},
+				" github": {Name: " github", RawEnv: map[string]string{"TOKEN": "padded"}},
+				"github":  {Name: "github", RawEnv: map[string]string{"TOKEN": "plain"}},
 			},
 		}
 
 		srv, ok := cfg.Get("GITHUB")
 		require.True(t, ok)
 
-		srv.Env["ADDED"] = "value"
-		_, err := cfg.Upsert(srv)
+		working := maps.Clone(srv.RawEnv)
+		working["ADDED"] = "value"
+
+		_, err := cfg.Upsert(srv.WithEnv(working))
 		require.NoError(t, err)
 
-		require.Equal(t, map[string]string{"TOKEN": "padded", "ADDED": "value"}, cfg.Servers[" github"].Env)
-		require.Equal(t, map[string]string{"TOKEN": "plain"}, cfg.Servers["github"].Env)
+		require.Equal(t, map[string]string{"TOKEN": "padded", "ADDED": "value"}, cfg.Servers[" github"].RawEnv)
+		require.Equal(t, map[string]string{"TOKEN": "plain"}, cfg.Servers["github"].RawEnv)
 	}
 }
 

@@ -70,7 +70,8 @@ func (c *ClearCmd) run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server '%s' not found in configuration", serverName)
 	}
 
-	s.Args = []string{}
+	s = s.WithArgs([]string{})
+
 	res, err := cfg.Upsert(s)
 	if err != nil {
 		return fmt.Errorf("error clearing arguments for server '%s': %w", s.Name, err)

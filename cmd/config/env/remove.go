@@ -68,9 +68,13 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server '%s' not found in configuration", serverName)
 	}
 
+	working := maps.Clone(serverCtx.RawEnv)
 	for key := range envMap {
-		delete(serverCtx.Env, key)
+		delete(working, key)
 	}
+
+	serverCtx = serverCtx.WithEnv(working)
+
 	res, err := cfg.Upsert(serverCtx)
 	if err != nil {
 		return fmt.Errorf("error removing environment variables for server '%s': %w", serverCtx.Name, err)

@@ -77,7 +77,7 @@ func (c *clearCmd) run(cobraCmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server '%s' not found in configuration", serverName)
 	}
 
-	server = withVolumes(server, context.VolumeExecutionContext{})
+	server = server.WithVolumes(context.VolumeExecutionContext{})
 
 	res, err := cfg.Upsert(server)
 	if err != nil {

@@ -27,37 +27,40 @@ type ExecutionContextConfig struct {
 }
 
 // ServerExecutionContext stores execution context data for an MCP server.
+// It owns what the stored form is, so the RawArgs, RawEnv and RawVolumes fields are the ones held on
+// disk and the Args, Env and Volumes fields are derived from them with every variable reference
+// resolved.
 //
-// The Args, Env, and Volumes fields contain expanded values with environment variables resolved.
-// These should not be used directly when starting MCP servers, as they may contain
-// cross-server references that pose security risks.
+// NOTE: A caller that changes a value must set it through WithArgs, WithEnv or WithVolumes, which keep
+// the two forms in step. Assigning Args, Env or Volumes alone changes nothing that is stored.
 //
-// Instead, use the server's SafeArgs(), SafeEnv(), and SafeVolumes() methods (in the runtime package)
-// which filter out cross-server references using the RawArgs, RawEnv, and RawVolumes fields.
+// The derived fields should not be used directly when starting MCP servers, because they may contain
+// cross-server references that pose security risks. Use the server's SafeArgs, SafeEnv and SafeVolumes
+// methods (in the runtime package), which filter those out.
 type ServerExecutionContext struct {
 	// Name is the server name.
 	Name string `toml:"-"`
 
-	// Args contains command-line arguments with environment variables expanded.
+	// RawArgs holds the command-line arguments as the file holds them.
+	RawArgs []string `toml:"args,omitempty"`
+
+	// RawEnv holds the environment variables as the file holds them.
+	RawEnv map[string]string `toml:"env,omitempty"`
+
+	// RawVolumes holds the volume mappings as the file holds them.
+	RawVolumes VolumeExecutionContext `toml:"volumes,omitempty"`
+
+	// Args reports the command-line arguments with every variable reference resolved.
 	// NOTE: Use runtime.Server.SafeArgs() for filtered access when starting servers.
-	Args []string `toml:"args,omitempty"`
+	Args []string `toml:"-"`
 
-	// Env contains environment variables with values expanded.
+	// Env reports the environment variables with every value's references resolved.
 	// NOTE: Use runtime.Server.SafeEnv() for filtered access when starting servers.
-	Env map[string]string `toml:"env,omitempty"`
+	Env map[string]string `toml:"-"`
 
-	// Volumes maps volume names to their host paths or named volumes with environment variables expanded.
+	// Volumes reports the volume mappings with every path's references resolved.
 	// NOTE: Use runtime.Server.SafeVolumes() for filtered access when starting servers.
-	Volumes VolumeExecutionContext `toml:"volumes,omitempty"`
-
-	// RawArgs stores unexpanded command-line arguments used for cross-server filtering decisions.
-	RawArgs []string `toml:"-"`
-
-	// RawEnv stores unexpanded environment variables used for cross-server filtering decisions.
-	RawEnv map[string]string `toml:"-"`
-
-	// RawVolumes stores unexpanded volume mappings used for cross-server filtering decisions.
-	RawVolumes VolumeExecutionContext `toml:"-"`
+	Volumes VolumeExecutionContext `toml:"-"`
 }
 
 // VolumeExecutionContext maps volume names to their host paths or named volumes.
@@ -247,7 +250,34 @@ func (s *ServerExecutionContext) Equals(b ServerExecutionContext) bool {
 
 // IsEmpty returns true if the ServerExecutionContext has no args, env vars, or volumes.
 func (s *ServerExecutionContext) IsEmpty() bool {
-	return len(s.Args) == 0 && len(s.Env) == 0 && len(s.Volumes) == 0
+	return len(s.RawArgs) == 0 && len(s.RawEnv) == 0 && len(s.RawVolumes) == 0
+}
+
+// WithArgs returns the context holding the given command-line arguments, stored as given and reported
+// with every variable reference resolved.
+func (s ServerExecutionContext) WithArgs(args []string) ServerExecutionContext {
+	s.RawArgs = slices.Clone(args)
+	s.Args = expandedSlice(args)
+
+	return s
+}
+
+// WithEnv returns the context holding the given environment variables, stored as given and reported
+// with every value's references resolved.
+func (s ServerExecutionContext) WithEnv(env map[string]string) ServerExecutionContext {
+	s.RawEnv = maps.Clone(env)
+	s.Env = expandedMap(env)
+
+	return s
+}
+
+// WithVolumes returns the context holding the given volume mappings, stored as given and reported with
+// every path's references resolved.
+func (s ServerExecutionContext) WithVolumes(volumes VolumeExecutionContext) ServerExecutionContext {
+	s.RawVolumes = maps.Clone(volumes)
+	s.Volumes = expandedMap(volumes)
+
+	return s
 }
 
 // NewExecutionContextConfig returns a newly initialized ExecutionContextConfig.
@@ -273,6 +303,36 @@ func equalSlices(a []string, b []string) bool {
 	return slices.Equal(sortedA, sortedB)
 }
 
+// expandedMap returns the values with every variable reference resolved.
+// A reference to a variable that is not set resolves to an empty string.
+func expandedMap(values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
+
+	out := make(map[string]string, len(values))
+	for k, v := range values {
+		out[k] = os.ExpandEnv(v)
+	}
+
+	return out
+}
+
+// expandedSlice returns the values with every variable reference resolved.
+// A reference to a variable that is not set resolves to an empty string.
+func expandedSlice(values []string) []string {
+	if values == nil {
+		return nil
+	}
+
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = os.ExpandEnv(v)
+	}
+
+	return out
+}
+
 // loadExecutionContextConfig loads a runtime execution context file from disk and expands environment variables.
 //
 // The function parses the TOML file at the specified path and automatically expands all ${VAR} references
@@ -294,33 +354,12 @@ func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 		return nil, fmt.Errorf("execution context file '%s' could not be parsed: %w", path, err)
 	}
 
-	// Manually set the name field for each ServerExecutionContext and expand all ${VAR} references.
+	// The decoder fills the stored fields, so the derived ones are computed from them here.
 	for name, server := range cfg.Servers {
 		server.Name = name
-
-		// Store raw args before expansion for filtering decisions.
-		server.RawArgs = slices.Clone(server.Args)
-
-		// Store raw env vars before expansion for filtering decisions.
-		server.RawEnv = maps.Clone(server.Env)
-
-		// Store raw volumes before expansion for filtering decisions.
-		server.RawVolumes = maps.Clone(server.Volumes)
-
-		// Expand args.
-		for i, arg := range server.Args {
-			server.Args[i] = os.ExpandEnv(arg)
-		}
-
-		// Expand env vars.
-		for k, v := range server.Env {
-			server.Env[k] = os.ExpandEnv(v)
-		}
-
-		// Expand volume paths.
-		for k, v := range server.Volumes {
-			server.Volumes[k] = os.ExpandEnv(v)
-		}
+		server.Args = expandedSlice(server.RawArgs)
+		server.Env = expandedMap(server.RawEnv)
+		server.Volumes = expandedMap(server.RawVolumes)
 
 		cfg.Servers[name] = server
 	}

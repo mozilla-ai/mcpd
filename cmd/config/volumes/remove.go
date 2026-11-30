@@ -113,7 +113,7 @@ func (c *removeCmd) run(cobraCmd *cobra.Command, args []string) error {
 	for _, name := range volumeNames {
 		delete(working, name)
 	}
-	server = withVolumes(server, working)
+	server = server.WithVolumes(working)
 
 	res, err := cfg.Upsert(server)
 	if err != nil {

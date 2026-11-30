@@ -81,13 +81,10 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 
 	newArgs := normalizedArgs
 	if c.mergeFlags {
-		newArgs = config.MergeArgsWithPositionalHandling(server.Args, normalizedArgs)
+		newArgs = config.MergeArgsWithPositionalHandling(server.RawArgs, normalizedArgs)
 	}
 
-	server.Args = newArgs
-	if len(server.Env) == 0 {
-		server.Env = map[string]string{}
-	}
+	server = server.WithArgs(newArgs)
 
 	res, err := cfg.Upsert(server)
 	if err != nil {
