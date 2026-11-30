@@ -84,10 +84,15 @@ func (c *clearCmd) run(cobraCmd *cobra.Command, args []string) error {
 		return fmt.Errorf("error clearing volumes for server '%s': %w", server.Name, err)
 	}
 
-	if _, err := fmt.Fprintf(
-		cobraCmd.OutOrStdout(),
-		"✓ Volumes cleared for server '%s' (operation: %s)\n", server.Name, string(res),
-	); err != nil {
+	var msg string
+	switch res {
+	case context.Noop:
+		msg = fmt.Sprintf("No changes — no volumes set for server '%s'", server.Name)
+	default:
+		msg = fmt.Sprintf("✓ Volumes cleared for server '%s' (operation: %s)", server.Name, string(res))
+	}
+
+	if _, err := fmt.Fprintln(cobraCmd.OutOrStdout(), msg); err != nil {
 		return fmt.Errorf("failed to write output: %w", err)
 	}
 

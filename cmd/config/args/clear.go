@@ -77,11 +77,16 @@ func (c *ClearCmd) run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("error clearing arguments for server '%s': %w", s.Name, err)
 	}
 
-	if _, err := fmt.Fprintf(
-		cmd.OutOrStdout(),
-		"✓ Arguments cleared for server '%s' (operation: %s)\n", s.Name, string(res),
-	); err != nil {
-		return err
+	var msg string
+	switch res {
+	case context.Noop:
+		msg = fmt.Sprintf("No changes — no arguments set for server '%s'", s.Name)
+	default:
+		msg = fmt.Sprintf("✓ Arguments cleared for server '%s' (operation: %s)", s.Name, string(res))
+	}
+
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), msg); err != nil {
+		return fmt.Errorf("failed to write output: %w", err)
 	}
 
 	return nil

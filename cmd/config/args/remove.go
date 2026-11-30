@@ -88,14 +88,24 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("error removing arguments for server '%s': %w", serverCtx.Name, err)
 	}
 
-	if _, err := fmt.Fprintf(
-		cmd.OutOrStdout(),
-		"✓ Arguments removed for server '%s' (operation: %s): %v\n",
-		serverCtx.Name,
-		string(res),
-		slices.Collect(maps.Keys(argMap)),
-	); err != nil {
-		return err
+	sorted := slices.Sorted(maps.Keys(argMap))
+
+	var msg string
+	switch res {
+	case context.Noop:
+		msg = fmt.Sprintf(
+			"No changes — specified arguments not present on server '%s': %v",
+			serverCtx.Name, sorted,
+		)
+	default:
+		msg = fmt.Sprintf(
+			"✓ Arguments removed for server '%s' (operation: %s): %v",
+			serverCtx.Name, string(res), sorted,
+		)
+	}
+
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), msg); err != nil {
+		return fmt.Errorf("failed to write output: %w", err)
 	}
 
 	return nil

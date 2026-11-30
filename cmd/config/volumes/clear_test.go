@@ -87,7 +87,7 @@ func TestClearCmd_run(t *testing.T) {
 					Name: "filesystem",
 				},
 			},
-			expectedOutput:  "✓ Volumes cleared for server 'filesystem' (operation: noop)",
+			expectedOutput:  "No changes — no volumes set for server 'filesystem'",
 			expectedVolumes: context.VolumeExecutionContext{},
 		},
 	}

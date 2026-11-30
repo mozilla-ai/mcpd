@@ -96,15 +96,22 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 		operation = "merged (flags only)"
 	}
 
-	if _, err := fmt.Fprintf(
-		cmd.OutOrStdout(),
-		"✓ Startup arguments %s for server '%s' (operation: %s): %v\n",
-		operation,
-		server.Name,
-		string(res),
-		normalizedArgs,
-	); err != nil {
-		return err
+	var msg string
+	switch res {
+	case context.Noop:
+		msg = fmt.Sprintf(
+			"No changes — arguments already match for server '%s': %v",
+			server.Name, normalizedArgs,
+		)
+	default:
+		msg = fmt.Sprintf(
+			"✓ Startup arguments %s for server '%s' (operation: %s): %v",
+			operation, server.Name, string(res), normalizedArgs,
+		)
+	}
+
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), msg); err != nil {
+		return fmt.Errorf("failed to write output: %w", err)
 	}
 
 	return nil
