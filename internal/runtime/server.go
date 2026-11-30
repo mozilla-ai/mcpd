@@ -521,9 +521,7 @@ func (s *Servers) Export(path string) (map[string]string, error) {
 		// TODO: Export volumes similar to args and env, creating contract entries for volume paths.
 
 		// Store the parsed and sanitized data in the new portable execution context.
-		// The exported values are themselves variable references, so they are set as the stored form.
-		exported := context.ServerExecutionContext{Name: srv.Name().String()}
-		pec.Servers[srv.Name().String()] = exported.WithArgs(args).WithEnv(envs)
+		pec.Servers[srv.Name().String()] = context.NewExportedContext(srv.Name().String(), args, envs)
 	}
 
 	// Save the fully formed portable execution context.

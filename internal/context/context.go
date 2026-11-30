@@ -282,6 +282,19 @@ func NewExecutionContextConfig(path string) *ExecutionContextConfig {
 	}
 }
 
+// NewExportedContext returns an execution context holding the given arguments and environment variables
+// as its stored form, with no variable reference resolved.
+//
+// NOTE: The values name variables of the deployment the context is written for, so this process must not
+// resolve them. The resolved form is empty as a result.
+func NewExportedContext(name string, args []string, env map[string]string) ServerExecutionContext {
+	return ServerExecutionContext{
+		Name:    name,
+		RawArgs: slices.Clone(args),
+		RawEnv:  maps.Clone(env),
+	}
+}
+
 // equalSlices compares two string slices for equality, ignoring order.
 func equalSlices(a []string, b []string) bool {
 	if len(a) != len(b) {
@@ -327,12 +340,11 @@ func expandedSlice(values []string) []string {
 	return out
 }
 
-// loadExecutionContextConfig loads a runtime execution context file from disk and expands environment variables.
+// loadExecutionContextConfig loads a runtime execution context file from disk.
 //
-// The function parses the TOML file at the specified path and automatically expands all ${VAR} references
-// in both args and env fields using os.ExpandEnv. Non-existent environment variables are expanded to
-// empty strings. This ensures that the loaded configuration contains actual values ready for runtime use,
-// rather than template strings that require later expansion.
+// Each server in the returned configuration holds its arguments, environment variables and volume
+// mappings as the file holds them, and reports them with every ${VAR} reference resolved. A reference to
+// a variable that is not set resolves to an empty string.
 func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 	cfg := NewExecutionContextConfig(path)
 
