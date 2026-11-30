@@ -121,29 +121,62 @@ func TestCommands_ChangeTheKeyHeldExactly(t *testing.T) {
 	}
 }
 
+// TestCommands_KeepAReferenceTheFileHolds covers every command that keeps a value it did not change,
+// because those are the ones that can write a resolved value back over a reference.
 func TestCommands_KeepAReferenceTheFileHolds(t *testing.T) {
 	t.Setenv("REFERENCED_VALUE", "resolved")
 
-	path := writeContextFile(t, `[servers.github.env]
+	tests := []struct {
+		name    string
+		newCmd  func(*cmd.BaseCmd, ...options.CmdOption) (*cobra.Command, error)
+		args    []string
+		changed string
+		absent  string
+	}{
+		{
+			name:    "set",
+			newCmd:  NewSetCmd,
+			args:    []string{"github", "UNRELATED=1"},
+			changed: "UNRELATED",
+		},
+		{
+			name:    "remove",
+			newCmd:  NewRemoveCmd,
+			args:    []string{"github", "OTHER"},
+			changed: "TOKEN",
+			absent:  "OTHER",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeContextFile(t, `[servers.github.env]
 TOKEN = "${REFERENCED_VALUE}"
+OTHER = "kept"
 `)
 
-	c, err := NewSetCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
-	require.NoError(t, err)
+			c, err := tc.newCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
+			require.NoError(t, err)
 
-	var output bytes.Buffer
-	c.SetOut(&output)
-	c.SetErr(&output)
-	c.SetArgs([]string{"github", "UNRELATED=1"})
+			var output bytes.Buffer
+			c.SetOut(&output)
+			c.SetErr(&output)
+			c.SetArgs(tc.args)
 
-	require.NoError(t, c.Execute())
+			require.NoError(t, c.Execute())
 
-	saved, err := os.ReadFile(path)
-	require.NoError(t, err)
+			saved, err := os.ReadFile(path)
+			require.NoError(t, err)
 
-	require.Contains(t, string(saved), "UNRELATED", "the change reaches the file")
-	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
-	require.NotContains(t, string(saved), "resolved")
+			require.Contains(t, string(saved), tc.changed, "the change reaches the file")
+			if tc.absent != "" {
+				require.NotContains(t, string(saved), tc.absent, "the change reaches the file")
+			}
+
+			require.Contains(t, string(saved), "${REFERENCED_VALUE}")
+			require.NotContains(t, string(saved), "resolved")
+		})
+	}
 }
 
 func TestCommands_ReportNoChangeWhenNothingChanges(t *testing.T) {
