@@ -84,7 +84,8 @@ func validateRemoveArgsCore(dashPos int, args []string) error {
 
 // run executes the remove command, deleting volume mappings from the server config.
 func (c *removeCmd) run(cobraCmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	serverName := args[0]
 
 	// volumeArgs contains everything after the -- separator.
 	// validateRemoveArgs guarantees len(args) >= 2.

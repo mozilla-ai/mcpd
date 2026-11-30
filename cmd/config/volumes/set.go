@@ -89,7 +89,8 @@ func validateSetArgsCore(dashPos int, args []string) error {
 
 // run executes the set command, parsing volume mappings and updating the server config.
 func (c *setCmd) run(cobraCmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	serverName := args[0]
 
 	// volumeArgs contains everything after the -- separator.
 	// validateSetArgs guarantees len(args) >= 2.

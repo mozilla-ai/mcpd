@@ -1,0 +1,134 @@
+package env
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/BurntSushi/toml"
+	"github.com/spf13/cobra"
+	"github.com/stretchr/testify/require"
+
+	"github.com/mozilla-ai/mcpd/internal/cmd"
+	"github.com/mozilla-ai/mcpd/internal/cmd/options"
+	"github.com/mozilla-ai/mcpd/internal/context"
+)
+
+// contextLoader loads the execution context from the path it holds, rather than the configured one.
+type contextLoader struct {
+	path string
+}
+
+// Load returns the execution context stored at the loader's own path.
+func (l contextLoader) Load(_ string) (context.Modifier, error) {
+	return (&context.DefaultLoader{}).Load(l.path)
+}
+
+// readContext returns the stored entries under the keys that hold them, without resolving any name.
+func readContext(t *testing.T, path string) map[string]context.ServerExecutionContext {
+	t.Helper()
+
+	var cfg context.ExecutionContextConfig
+	_, err := toml.DecodeFile(path, &cfg)
+	require.NoError(t, err)
+
+	return cfg.Servers
+}
+
+// writeContext writes an execution context holding one key that carries surrounding whitespace and one
+// that does not, and returns its path.
+func writeContext(t *testing.T) string {
+	t.Helper()
+
+	// NOTE: The execution context refuses to save into a directory other users can read.
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+
+	path := filepath.Join(dir, "secrets.toml")
+	content := `[servers." github".env]
+TOKEN = "padded"
+
+[servers.github.env]
+TOKEN = "trimmed"
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	return path
+}
+
+func TestCommands_ChangeTheKeyHeldExactly(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name          string
+		newCmd        func(*cmd.BaseCmd, ...options.CmdOption) (*cobra.Command, error)
+		args          []string
+		wantPaddedEnv map[string]string
+	}{
+		{
+			name:          "clear",
+			newCmd:        NewClearCmd,
+			args:          []string{" github", "--force"},
+			wantPaddedEnv: nil,
+		},
+		{
+			name:          "remove",
+			newCmd:        NewRemoveCmd,
+			args:          []string{" github", "TOKEN"},
+			wantPaddedEnv: nil,
+		},
+		{
+			name:          "set",
+			newCmd:        NewSetCmd,
+			args:          []string{" github", "TOKEN=changed"},
+			wantPaddedEnv: map[string]string{"TOKEN": "changed"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := writeContext(t)
+
+			c, err := tc.newCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
+			require.NoError(t, err)
+
+			var output bytes.Buffer
+			c.SetOut(&output)
+			c.SetErr(&output)
+			c.SetArgs(tc.args)
+
+			require.NoError(t, c.Execute())
+
+			servers := readContext(t, path)
+
+			if tc.wantPaddedEnv == nil {
+				require.Empty(t, servers[" github"].Env)
+			} else {
+				require.Equal(t, tc.wantPaddedEnv, servers[" github"].Env)
+			}
+
+			require.Equal(t, map[string]string{"TOKEN": "trimmed"}, servers["github"].Env)
+		})
+	}
+}
+
+func TestListCmd_ReportsTheKeyHeldExactly(t *testing.T) {
+	t.Parallel()
+
+	path := writeContext(t)
+
+	c, err := NewListCmd(&cmd.BaseCmd{}, options.WithContextLoader(contextLoader{path: path}))
+	require.NoError(t, err)
+
+	var output bytes.Buffer
+	c.SetOut(&output)
+	c.SetErr(&output)
+	c.SetArgs([]string{" github"})
+
+	require.NoError(t, c.Execute())
+	require.Contains(t, output.String(), "padded")
+	require.NotContains(t, output.String(), "trimmed")
+}
