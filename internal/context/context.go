@@ -374,7 +374,10 @@ func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 }
 
 // saveConfig saves the execution context configuration to a file with the specified directory and file permissions.
-func (c *ExecutionContextConfig) saveConfig(ensureDirFunc func(string) error, fileMode os.FileMode) error {
+func (c *ExecutionContextConfig) saveConfig(
+	ensureDirFunc func(string) error,
+	fileMode os.FileMode,
+) (err error) {
 	path := c.filePath
 	if path == "" {
 		return fmt.Errorf("config file path not present")
@@ -390,18 +393,14 @@ func (c *ExecutionContextConfig) saveConfig(ensureDirFunc func(string) error, fi
 		return fmt.Errorf("could not create file '%s': %w", path, err)
 	}
 
-	// Defer the closing of the file once it's opened.
-	// Ensuring that if an error occurs during closing, then it can be passed back to the caller.
-	defer func(f *os.File) {
-		closeErr := f.Close()
-		if closeErr != nil {
-			err = errors.Join(err, closeErr)
-		}
-	}(f)
+	// NOTE: The file is truncated on open, so a close that fails to flush loses the stored configuration.
+	// That error reaches the caller rather than being reported as a successful save.
+	defer func() {
+		err = errors.Join(err, f.Close())
+	}()
 
-	encoder := toml.NewEncoder(f)
-	if err := encoder.Encode(c); err != nil {
-		return fmt.Errorf("could not encode execution context to file '%s': %w", path, err)
+	if encErr := toml.NewEncoder(f).Encode(c); encErr != nil {
+		return fmt.Errorf("could not encode execution context to file '%s': %w", path, encErr)
 	}
 
 	return nil
