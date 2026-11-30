@@ -167,8 +167,9 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored name keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return handler.HandleError(fmt.Errorf("server-name is required"))
 	}
 

@@ -152,8 +152,9 @@ func (c *SetCmd) resolveAvailableTools(s *config.ServerEntry) (map[string]struct
 }
 
 func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored name keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return fmt.Errorf("server-name is required")
 	}
 

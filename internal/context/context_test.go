@@ -720,3 +720,21 @@ func TestUpsert_WritesToTheEntryGetReturnsForAPaddedKey(t *testing.T) {
 		require.Equal(t, map[string]string{"TOKEN": "plain"}, cfg.Servers["github"].Env)
 	}
 }
+
+// TestGet_SelectsAStoredKeyHeldExactly pins that a name a stored key holds exactly reaches that key, in a
+// file that also holds its trimmed sibling.
+func TestGet_SelectsAStoredKeyHeldExactly(t *testing.T) {
+	t.Parallel()
+
+	cfg := &ExecutionContextConfig{
+		Servers: map[string]ServerExecutionContext{
+			" github": {Name: " github", Env: map[string]string{"TOKEN": "padded"}},
+			"github":  {Name: "github", Env: map[string]string{"TOKEN": "plain"}},
+		},
+	}
+
+	got, ok := cfg.Get(" github")
+	require.True(t, ok)
+	require.Equal(t, " github", got.Name)
+	require.Equal(t, "padded", got.Env["TOKEN"])
+}

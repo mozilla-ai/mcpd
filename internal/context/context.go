@@ -86,8 +86,8 @@ func (d *DefaultLoader) Load(path string) (Modifier, error) {
 
 // Get retrieves the execution context for the specified server name.
 func (c *ExecutionContextConfig) Get(name string) (ServerExecutionContext, bool) {
-	name = strings.TrimSpace(name)
-	if name == "" {
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	if strings.TrimSpace(name) == "" {
 		return ServerExecutionContext{}, false
 	}
 

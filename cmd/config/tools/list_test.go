@@ -566,3 +566,35 @@ func TestListCmd_RefusesANameTwoEntriesHold(t *testing.T) {
 	require.EqualError(t, err,
 		"server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly")
 }
+
+// TestListCmd_SelectsAStoredNameKeepingWhitespace pins that a stored name carrying surrounding whitespace
+// is reachable by that name, in a configuration that also holds its trimmed sibling.
+func TestListCmd_SelectsAStoredNameKeepingWhitespace(t *testing.T) {
+	t.Parallel()
+
+	loader := &mockConfigLoader{
+		servers: []config.ServerEntry{
+			{
+				Name:    " padded",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"padded_tool"},
+			},
+			{
+				Name:    "padded",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"plain_tool"},
+			},
+		},
+	}
+
+	listCmd, err := NewListCmd(&internalcmd.BaseCmd{}, options.WithConfigLoader(loader))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	listCmd.SetOut(&out)
+	listCmd.SetErr(&out)
+	listCmd.SetArgs([]string{" padded"})
+
+	require.NoError(t, listCmd.Execute())
+	require.Equal(t, "Tools for ' padded' (1 total):\n  padded_tool\n", out.String())
+}
