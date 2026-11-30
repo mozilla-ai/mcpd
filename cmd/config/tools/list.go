@@ -177,25 +177,14 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 		return handler.HandleError(err)
 	}
 
-	// Find the server in the configuration, matching without regard to case so the name works here as it
-	// does in a daemon URL.
-	var foundServer *config.ServerEntry
-
-	wanted := domain.ServerName(serverName).Key()
-	for _, srv := range cfg.ListServers() {
-		if domain.ServerName(srv.Name).Key() == wanted {
-			foundServer = &srv
-			break
-		}
-	}
-
-	if foundServer == nil {
-		return handler.HandleError(fmt.Errorf("server '%s' not found in configuration", serverName))
+	foundServer, err := config.Server(cfg.ListServers(), serverName)
+	if err != nil {
+		return handler.HandleError(err)
 	}
 
 	tools := foundServer.Tools
 	if c.allTools {
-		tools, err = c.resolveServerTools(foundServer)
+		tools, err = c.resolveServerTools(&foundServer)
 		if err != nil {
 			return handler.HandleError(err)
 		}

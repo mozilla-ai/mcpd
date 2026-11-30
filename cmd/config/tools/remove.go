@@ -11,7 +11,6 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/cmd"
 	cmdopts "github.com/mozilla-ai/mcpd/internal/cmd/options"
 	"github.com/mozilla-ai/mcpd/internal/config"
-	"github.com/mozilla-ai/mcpd/internal/domain"
 	"github.com/mozilla-ai/mcpd/internal/flags"
 )
 
@@ -63,46 +62,43 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// A server name is matched without regard to case, so the name works here as it does in a daemon URL.
-	wanted := domain.ServerName(serverName).Key()
-	for _, srv := range cfg.ListServers() {
-		if domain.ServerName(srv.Name).Key() != wanted {
-			continue
+	srv, err := config.Server(cfg.ListServers(), serverName)
+	if err != nil {
+		return err
+	}
+
+	// NOTE: The entry shares the configuration's own tool slice, so it is copied before an element is
+	// removed.
+	srv.Tools = slices.Clone(srv.Tools)
+
+	removed := map[string]struct{}{}
+
+	for k := range toolsMap {
+		if idx := slices.Index(srv.Tools, k); idx >= 0 {
+			srv.Tools = slices.Delete(srv.Tools, idx, idx+1)
+			removed[k] = struct{}{}
 		}
+	}
 
-		removed := map[string]struct{}{}
+	// Validate that at least one tool remains.
+	if len(srv.Tools) == 0 {
+		return fmt.Errorf("cannot remove all tools from server '%s'\n"+
+			"To remove the server instead use: mcpd remove %s", srv.Name, srv.Name)
+	}
 
-		for k := range toolsMap {
-			if idx := slices.Index(srv.Tools, k); idx >= 0 {
-				srv.Tools = slices.Delete(srv.Tools, idx, idx+1)
-				removed[k] = struct{}{}
-			}
-		}
+	// The stored name is used rather than the supplied one, because the lookup above matched without
+	// regard to case and the configuration holds only the spelling it was written with.
+	if err := cfg.UpdateServer(srv); err != nil {
+		return fmt.Errorf("unable to remove tools for server '%s': %w", srv.Name, err)
+	}
 
-		// Validate that at least one tool remains.
-		if len(srv.Tools) == 0 {
-			return fmt.Errorf("cannot remove all tools from server '%s'\n"+
-				"To remove the server instead use: mcpd remove %s", srv.Name, srv.Name)
-		}
+	msg := "✓ Command completed successfully, no tools required removal\n"
+	if len(removed) > 0 {
+		msg = fmt.Sprintf("✓ Tools removed for server '%s': %v\n", srv.Name, slices.Collect(maps.Keys(removed)))
+	}
 
-		// The stored name is used rather than the supplied one, because the lookup above matched without
-		// regard to case and the configuration holds only the spelling it was written with.
-		err = cfg.UpdateServer(srv)
-		if err != nil {
-			return fmt.Errorf("unable to remove tools for server '%s': %w", srv.Name, err)
-		}
-
-		msg := "✓ Command completed successfully, no tools required removal\n"
-		if len(removed) > 0 {
-			msg = fmt.Sprintf("✓ Tools removed for server '%s': %v\n", srv.Name, slices.Collect(maps.Keys(removed)))
-		}
-
-		_, err = fmt.Fprint(cmd.OutOrStdout(), msg)
-		if err != nil {
-			return err
-		}
-
-		break
+	if _, err := fmt.Fprint(cmd.OutOrStdout(), msg); err != nil {
+		return err
 	}
 
 	return nil

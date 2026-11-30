@@ -179,24 +179,13 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	// Find the server in the configuration, matching without regard to case so the name works here as it
-	// does in a daemon URL.
-	var foundServer *config.ServerEntry
-
-	wanted := domain.ServerName(serverName).Key()
-	for _, srv := range cfg.ListServers() {
-		if domain.ServerName(srv.Name).Key() == wanted {
-			foundServer = &srv
-			break
-		}
-	}
-
-	if foundServer == nil {
-		return fmt.Errorf("server '%s' not found in configuration", serverName)
+	foundServer, err := config.Server(cfg.ListServers(), serverName)
+	if err != nil {
+		return err
 	}
 
 	// Get all available tools from the registry for this server (runtime, version).
-	availableTools, err := c.resolveAvailableTools(foundServer)
+	availableTools, err := c.resolveAvailableTools(&foundServer)
 	if err != nil {
 		return fmt.Errorf("failed to get available tools for server '%s': %w", foundServer.Name, err)
 	}
@@ -247,7 +236,7 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 
 	// The stored name is used rather than the supplied one, because the lookup above matched without
 	// regard to case and the configuration holds only the spelling it was written with.
-	if err := cfg.UpdateServer(*foundServer); err != nil {
+	if err := cfg.UpdateServer(foundServer); err != nil {
 		return fmt.Errorf("error updating server configuration: %w", err)
 	}
 

@@ -707,3 +707,92 @@ func TestSetCmd_NamesTheConfiguredServerInEveryMessage(t *testing.T) {
 		})
 	}
 }
+
+// TestSetCmd_ChangesTheEntryNamedExactly pins that a name one entry holds exactly updates that entry, in
+// a configuration that holds two names sharing one key.
+func TestSetCmd_ChangesTheEntryNamedExactly(t *testing.T) {
+	t.Parallel()
+
+	cfg := &mockConfigForSet{
+		servers: []config.ServerEntry{
+			{
+				Name:    "GitHub",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"search_issues"},
+			},
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"run_command"},
+			},
+		},
+	}
+
+	registryBuilder := &mockRegistryBuilderForSet{
+		registry: &mockRegistryForSet{
+			servers: map[string]packages.Server{
+				"GitHub": {
+					Name:  "GitHub",
+					Tools: []packages.Tool{{Name: "search_issues"}, {Name: "shared_tool"}},
+				},
+				"github": {
+					Name:  "github",
+					Tools: []packages.Tool{{Name: "run_command"}, {Name: "shared_tool"}},
+				},
+			},
+		},
+	}
+
+	setCmd, err := NewSetCmd(&cmd.BaseCmd{},
+		cmdopts.WithConfigLoader(&mockLoaderForSet{cfg: cfg}),
+		cmdopts.WithRegistryBuilder(registryBuilder),
+	)
+	require.NoError(t, err)
+	require.NoError(t, setCmd.Flags().Set("tool", "shared_tool"))
+
+	var out bytes.Buffer
+	setCmd.SetOut(&out)
+	setCmd.SetErr(&out)
+
+	require.NoError(t, setCmd.RunE(setCmd, []string{"github"}))
+
+	require.Equal(t, "github", cfg.serverUpdated.Name)
+	require.Equal(t, []string{"run_command", "shared_tool"}, cfg.serverUpdated.Tools)
+}
+
+// TestSetCmd_RefusesANameTwoEntriesHold pins that a name neither entry holds exactly is refused and names
+// both entries, rather than updating one of them.
+func TestSetCmd_RefusesANameTwoEntriesHold(t *testing.T) {
+	t.Parallel()
+
+	cfg := &mockConfigForSet{
+		servers: []config.ServerEntry{
+			{
+				Name:    "GitHub",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"search_issues"},
+			},
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"run_command"},
+			},
+		},
+	}
+
+	setCmd, err := NewSetCmd(&cmd.BaseCmd{},
+		cmdopts.WithConfigLoader(&mockLoaderForSet{cfg: cfg}),
+		cmdopts.WithRegistryBuilder(&mockRegistryBuilderForSet{registry: &mockRegistryForSet{}}),
+	)
+	require.NoError(t, err)
+	require.NoError(t, setCmd.Flags().Set("tool", "shared_tool"))
+
+	var out bytes.Buffer
+	setCmd.SetOut(&out)
+	setCmd.SetErr(&out)
+
+	err = setCmd.RunE(setCmd, []string{"GITHUB"})
+	require.EqualError(t, err,
+		"server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly")
+	require.Equal(t, config.ServerEntry{}, cfg.serverUpdated)
+}

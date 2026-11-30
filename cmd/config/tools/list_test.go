@@ -496,3 +496,68 @@ func TestListCmd_AllFlag(t *testing.T) {
 		})
 	}
 }
+
+// TestListCmd_SelectsTheEntryNamedExactly pins that a name one entry holds exactly lists that entry,
+// in a configuration that holds two names sharing one key.
+func TestListCmd_SelectsTheEntryNamedExactly(t *testing.T) {
+	t.Parallel()
+
+	loader := &mockConfigLoader{
+		servers: []config.ServerEntry{
+			{
+				Name:    "GitHub",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"alpha"},
+			},
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"beta"},
+			},
+		},
+	}
+
+	listCmd, err := NewListCmd(&internalcmd.BaseCmd{}, options.WithConfigLoader(loader))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	listCmd.SetOut(&out)
+	listCmd.SetErr(&out)
+	listCmd.SetArgs([]string{"github"})
+
+	require.NoError(t, listCmd.Execute())
+	require.Equal(t, "Tools for 'github' (1 total):\n  beta\n", out.String())
+}
+
+// TestListCmd_RefusesANameTwoEntriesHold pins that a name neither entry holds exactly is refused and
+// names both entries, rather than listing one of them.
+func TestListCmd_RefusesANameTwoEntriesHold(t *testing.T) {
+	t.Parallel()
+
+	loader := &mockConfigLoader{
+		servers: []config.ServerEntry{
+			{
+				Name:    "GitHub",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"alpha"},
+			},
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"beta"},
+			},
+		},
+	}
+
+	listCmd, err := NewListCmd(&internalcmd.BaseCmd{}, options.WithConfigLoader(loader))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	listCmd.SetOut(&out)
+	listCmd.SetErr(&out)
+	listCmd.SetArgs([]string{"GITHUB"})
+
+	err = listCmd.Execute()
+	require.EqualError(t, err,
+		"server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly")
+}
