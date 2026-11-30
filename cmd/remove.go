@@ -52,25 +52,25 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	name := strings.TrimSpace(args[0])
-	if name == "" {
-		return fmt.Errorf("server name cannot be empty")
-	}
-
 	cfg, err := c.cfgLoader.Load(flags.ConfigFile)
 	if err != nil {
 		return err
 	}
 
-	err = cfg.RemoveServer(name)
+	// NOTE: The name is passed on untrimmed, so a stored name keeping whitespace can be named exactly.
+	srv, err := config.Server(cfg.ListServers(), args[0])
 	if err != nil {
 		return err
 	}
 
-	logger.Debug("Server removed", "name", name)
+	if err := cfg.RemoveServer(srv.Name); err != nil {
+		return err
+	}
+
+	logger.Debug("Server removed", "name", srv.Name)
 	if _, err := fmt.Fprintf(
 		cmd.OutOrStdout(),
-		"✓ Removed server '%s'\n", name,
+		"✓ Removed server '%s'\n", srv.Name,
 	); err != nil {
 		return err
 	}
