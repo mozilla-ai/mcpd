@@ -33,20 +33,27 @@ workspace = "${REFERENCED_VALUE}"
 	return path
 }
 
-func TestNewExportedContext_LeavesTheResolvedFormEmpty(t *testing.T) {
+// TestNewExportedContext_SavesTheValuesAsGiven pins that an exported context writes the references it
+// was given, including where this process happens to be able to resolve them.
+func TestNewExportedContext_SavesTheValuesAsGiven(t *testing.T) {
 	t.Setenv("REFERENCED_VALUE", "resolved")
 
-	srv := NewExportedContext(
+	path := filepath.Join(t.TempDir(), "exported.toml")
+
+	cfg := NewExecutionContextConfig(path)
+	cfg.Servers["github"] = NewExportedContext(
 		"github",
 		[]string{"--token=${REFERENCED_VALUE}"},
 		map[string]string{"TOKEN": "${REFERENCED_VALUE}"},
 	)
 
-	require.Equal(t, []string{"--token=${REFERENCED_VALUE}"}, srv.RawArgs)
-	require.Equal(t, map[string]string{"TOKEN": "${REFERENCED_VALUE}"}, srv.RawEnv)
+	require.NoError(t, cfg.SaveExportedConfig())
 
-	require.Empty(t, srv.Args(), "a reference the exporting process can resolve is not resolved here")
-	require.Empty(t, srv.Env(), "a reference the exporting process can resolve is not resolved here")
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+
+	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
+	require.NotContains(t, string(saved), "resolved")
 }
 
 func TestUpsert_KeepsAReferenceTheFileHolds(t *testing.T) {

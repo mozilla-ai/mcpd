@@ -103,20 +103,17 @@ func (s *Server) SafeArgs() []string {
 
 // SafeEnv returns the server's entire set of environment variables with cross-server references
 // filtered out and server-specific overrides applied.
-// Environment variables are already expanded at load time.
 func (s *Server) SafeEnv() []string {
 	return s.safeEnvWithBase(os.Environ())
 }
 
 // SafeEnvIsolated returns only the server's configured environment variables without inheriting from os.Environ().
 // Cross-server references are filtered out.
-// Environment variables are already expanded at load time.
 func (s *Server) SafeEnvIsolated() []string {
 	return s.safeEnvWithBase(nil)
 }
 
 // SafeVolumes returns the server's volumes with cross-server references filtered out.
-// Volume paths are already expanded at load time.
 func (s *Server) SafeVolumes() []Volume {
 	return s.filterVolumes(s.volumes)
 }
@@ -158,7 +155,6 @@ func (s *Server) safeEnvWithBase(baseEnvs []string) []string {
 	// Filter the environment to remove vars for other MCP servers or mcpd itself.
 	filteredEnvs := s.filterEnv(mergedEnvs)
 
-	// No expansion needed - env vars are already expanded at load time.
 	return filteredEnvs
 }
 

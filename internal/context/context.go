@@ -27,10 +27,8 @@ type ExecutionContextConfig struct {
 }
 
 // ServerExecutionContext stores execution context data for an MCP server.
-// It owns what the stored form is, so the RawArgs, RawEnv and RawVolumes fields are the ones held on
-// disk, and the Args, Env and Volumes methods report them with every variable reference resolved.
-// A value is changed through WithArgs, WithEnv or WithVolumes, which set the stored and the resolved
-// form together.
+// The RawArgs, RawEnv and RawVolumes fields hold the text the file holds, and the Args, Env and Volumes
+// methods derive from them with every variable reference resolved, so the two forms cannot disagree.
 //
 // NOTE: The resolved form should not be used when starting MCP servers, because it may contain
 // cross-server references that pose security risks. Use the server's SafeArgs, SafeEnv and SafeVolumes
@@ -47,10 +45,6 @@ type ServerExecutionContext struct {
 
 	// RawVolumes holds the volume mappings as the file holds them.
 	RawVolumes VolumeExecutionContext `toml:"volumes,omitempty"`
-
-	args    []string
-	env     map[string]string
-	volumes VolumeExecutionContext
 }
 
 // VolumeExecutionContext maps volume names to their host paths or named volumes.
@@ -87,9 +81,6 @@ func (c *ExecutionContextConfig) Get(name string) (ServerExecutionContext, bool)
 	if srv, ok := c.Servers[c.key(name)]; ok {
 		return ServerExecutionContext{
 			Name:       srv.Name,
-			args:       slices.Clone(srv.args),
-			env:        maps.Clone(srv.env),
-			volumes:    maps.Clone(srv.volumes),
 			RawArgs:    slices.Clone(srv.RawArgs),
 			RawEnv:     maps.Clone(srv.RawEnv),
 			RawVolumes: maps.Clone(srv.RawVolumes),
@@ -205,14 +196,16 @@ func (c *ExecutionContextConfig) Upsert(ec ServerExecutionContext) (UpsertResult
 	return op, nil
 }
 
-// Args reports a copy of the command-line arguments with every variable reference resolved.
+// Args reports the command-line arguments with every variable reference resolved.
+// A reference to a variable that is not set resolves to an empty string.
 func (s ServerExecutionContext) Args() []string {
-	return slices.Clone(s.args)
+	return expandedSlice(s.RawArgs)
 }
 
-// Env reports a copy of the environment variables with every value's references resolved.
+// Env reports the environment variables with every value's references resolved.
+// A reference to a variable that is not set resolves to an empty string.
 func (s ServerExecutionContext) Env() map[string]string {
-	return maps.Clone(s.env)
+	return expandedMap(s.RawEnv)
 }
 
 // Equals reports whether this ServerExecutionContext holds the same stored form as another.
@@ -242,34 +235,29 @@ func (s ServerExecutionContext) IsEmpty() bool {
 	return len(s.RawArgs) == 0 && len(s.RawEnv) == 0 && len(s.RawVolumes) == 0
 }
 
-// Volumes reports a copy of the volume mappings with every path's references resolved.
+// Volumes reports the volume mappings with every path's references resolved.
+// A reference to a variable that is not set resolves to an empty string.
 func (s ServerExecutionContext) Volumes() VolumeExecutionContext {
-	return maps.Clone(s.volumes)
+	return expandedMap(s.RawVolumes)
 }
 
-// WithArgs returns the context holding the given command-line arguments, stored as given and reported
-// with every variable reference resolved.
+// WithArgs returns the context storing the given command-line arguments as given.
 func (s ServerExecutionContext) WithArgs(args []string) ServerExecutionContext {
 	s.RawArgs = slices.Clone(args)
-	s.args = expandedSlice(args)
 
 	return s
 }
 
-// WithEnv returns the context holding the given environment variables, stored as given and reported
-// with every value's references resolved.
+// WithEnv returns the context storing the given environment variables as given.
 func (s ServerExecutionContext) WithEnv(env map[string]string) ServerExecutionContext {
 	s.RawEnv = maps.Clone(env)
-	s.env = expandedMap(env)
 
 	return s
 }
 
-// WithVolumes returns the context holding the given volume mappings, stored as given and reported with
-// every path's references resolved.
+// WithVolumes returns the context storing the given volume mappings as given.
 func (s ServerExecutionContext) WithVolumes(volumes VolumeExecutionContext) ServerExecutionContext {
 	s.RawVolumes = maps.Clone(volumes)
-	s.volumes = expandedMap(volumes)
 
 	return s
 }
@@ -282,11 +270,11 @@ func NewExecutionContextConfig(path string) *ExecutionContextConfig {
 	}
 }
 
-// NewExportedContext returns an execution context holding the given arguments and environment variables
-// as its stored form, with no variable reference resolved.
+// NewExportedContext returns an execution context storing the given arguments and environment variables
+// for a deployment other than the one running now.
 //
-// NOTE: The values name variables of the deployment the context is written for, so this process must not
-// resolve them. The resolved form is empty as a result.
+// NOTE: The values name variables of that deployment, so only the stored form of the returned context
+// carries meaning. Its Args and Env methods resolve against this process and must not be read.
 func NewExportedContext(name string, args []string, env map[string]string) ServerExecutionContext {
 	return ServerExecutionContext{
 		Name:    name,
@@ -345,13 +333,9 @@ func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 		return nil, fmt.Errorf("execution context file '%s' could not be parsed: %w", path, err)
 	}
 
-	// The decoder fills the stored fields, so the derived ones are computed from them here.
+	// The decoder has no key for the name, so each entry takes it from the key that holds it.
 	for name, server := range cfg.Servers {
 		server.Name = name
-		server.args = expandedSlice(server.RawArgs)
-		server.env = expandedMap(server.RawEnv)
-		server.volumes = expandedMap(server.RawVolumes)
-
 		cfg.Servers[name] = server
 	}
 

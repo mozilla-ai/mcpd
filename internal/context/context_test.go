@@ -9,6 +9,13 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// expandedForm is the resolved form a test expects a loaded entry to report.
+type expandedForm struct {
+	Name string
+	args []string
+	env  map[string]string
+}
+
 // TestAccessors_ReportACopy pins that a caller cannot change what a context stores by writing to a
 // value it reported.
 func TestAccessors_ReportACopy(t *testing.T) {
@@ -351,7 +358,7 @@ func TestLoadExecutionContextConfig_VariableExpansion(t *testing.T) {
 		name     string
 		content  string
 		envVars  map[string]string
-		expected map[string]ServerExecutionContext
+		expected map[string]expandedForm
 	}{
 		{
 			name: "expand environment variables in env section",
@@ -365,7 +372,7 @@ LITERAL = "no-expansion"`,
 				"TEST_API_KEY": "secret-key-123",
 				"TEST_DB_URL":  "postgres://localhost:5432/test",
 			},
-			expected: map[string]ServerExecutionContext{
+			expected: map[string]expandedForm{
 				"test-server": {
 					Name: "test-server",
 					args: []string{"--port", "8080"},
@@ -387,7 +394,7 @@ DEBUG = "true"`,
 				"AUTH_TOKEN":  "bearer-token-456",
 				"CONFIG_PATH": "/etc/myapp/config.json",
 			},
-			expected: map[string]ServerExecutionContext{
+			expected: map[string]expandedForm{
 				"test-server": {
 					Name: "test-server",
 					args: []string{
@@ -413,7 +420,7 @@ args = ["--api-key=${API_KEY}", "CONFIG_FILE=${CONFIG_FILE}", "--standalone", "$
 				"CONFIG_FILE":    "/path/to/config",
 				"STANDALONE_VAR": "standalone-value",
 			},
-			expected: map[string]ServerExecutionContext{
+			expected: map[string]expandedForm{
 				"test-server": {
 					Name: "test-server",
 					args: []string{
@@ -436,7 +443,7 @@ PRESENT_VALUE = "${DEFINED_VAR}"`,
 			envVars: map[string]string{
 				"DEFINED_VAR": "defined-value",
 			},
-			expected: map[string]ServerExecutionContext{
+			expected: map[string]expandedForm{
 				"test-server": {
 					Name: "test-server",
 					args: []string{"--missing", "", "--empty="},
@@ -464,7 +471,7 @@ SERVICE_NAME = "${SERVER_B_NAME}"`,
 				"SERVER_B_PORT": "4000",
 				"SERVER_B_NAME": "service-beta",
 			},
-			expected: map[string]ServerExecutionContext{
+			expected: map[string]expandedForm{
 				"server-a": {
 					Name: "server-a",
 					args: []string{"--port", "3000"},
@@ -495,7 +502,7 @@ HOME_CONFIG = "${HOME}/.config"`,
 				"PATH":  "/v1/api",
 				"HOME":  "/home/user",
 			},
-			expected: map[string]ServerExecutionContext{
+			expected: map[string]expandedForm{
 				"complex-server": {
 					Name: "complex-server",
 					args: []string{
@@ -546,7 +553,7 @@ HOME_CONFIG = "${HOME}/.config"`,
 				// Check args.
 				require.Equal(
 					t,
-					expectedServer.Args(),
+					expectedServer.args,
 					actualServer.Args(),
 					"Args should be expanded correctly for server %s",
 					expectedName,
@@ -555,7 +562,7 @@ HOME_CONFIG = "${HOME}/.config"`,
 				// Check env vars.
 				require.Equal(
 					t,
-					expectedServer.Env(),
+					expectedServer.env,
 					actualServer.Env(),
 					"Env vars should be expanded correctly for server %s",
 					expectedName,
