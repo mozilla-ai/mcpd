@@ -222,7 +222,7 @@ func (s *ServerExecutionContext) Equals(b ServerExecutionContext) bool {
 		return false
 	}
 
-	if !equalSlices(s.RawArgs, b.RawArgs) {
+	if !slices.Equal(s.RawArgs, b.RawArgs) {
 		return false
 	}
 
@@ -293,21 +293,6 @@ func NewExportedContext(name string, args []string, env map[string]string) Serve
 		RawArgs: slices.Clone(args),
 		RawEnv:  maps.Clone(env),
 	}
-}
-
-// equalSlices compares two string slices for equality, ignoring order.
-func equalSlices(a []string, b []string) bool {
-	if len(a) != len(b) {
-		return false
-	}
-
-	sortedA := slices.Clone(a)
-	slices.Sort(sortedA)
-
-	sortedB := slices.Clone(b)
-	slices.Sort(sortedB)
-
-	return slices.Equal(sortedA, sortedB)
 }
 
 // expandedMap returns the values with every variable reference resolved.

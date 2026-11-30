@@ -267,6 +267,33 @@ func TestGet_MatchesWithoutRegardToCase(t *testing.T) {
 	require.Equal(t, map[string]string{"TOKEN": "secret"}, server.RawEnv)
 }
 
+// TestUpsert_StoresArgumentsInTheOrderGiven pins that a reordering of the same arguments is stored,
+// because the position of a command-line argument carries meaning.
+func TestUpsert_StoresArgumentsInTheOrderGiven(t *testing.T) {
+	t.Parallel()
+
+	// NOTE: The execution context refuses to save into a directory other users can read.
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+
+	path := filepath.Join(dir, "secrets.toml")
+	require.NoError(t, os.WriteFile(path, []byte("[servers.srv]\nargs = [\"alpha\", \"beta\"]\n"), 0o600))
+
+	cfg, err := (&DefaultLoader{}).Load(path)
+	require.NoError(t, err)
+
+	srv, ok := cfg.Get("srv")
+	require.True(t, ok)
+
+	res, err := cfg.Upsert(srv.WithArgs([]string{"beta", "alpha"}))
+	require.NoError(t, err)
+	require.Equal(t, Updated, res)
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(saved), `args = ["beta", "alpha"]`)
+}
+
 // TestUpsert_UpdatesTheEntryItFound pins that a name supplied in a different case updates the stored entry
 // rather than adding a second one, because a second entry is ignored when a server starts.
 func TestUpsert_UpdatesTheEntryItFound(t *testing.T) {
