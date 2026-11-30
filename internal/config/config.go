@@ -99,7 +99,7 @@ func (c *Config) AddServer(entry ServerEntry) error {
 
 // RemoveServer removes a server entry by name from the configuration file (.mcpd.toml).
 func (c *Config) RemoveServer(name string) error {
-	idx, err := c.serverIndex(name)
+	idx, err := serverIndex(c.Servers, name)
 	if err != nil {
 		return err
 	}
@@ -122,7 +122,7 @@ func (c *Config) RemoveServer(name string) error {
 // Returns an error without changing the configuration when no entry holds the name, when two entries hold
 // it and neither is named exactly, or when the replacement is not valid.
 func (c *Config) UpdateServer(entry ServerEntry) error {
-	idx, err := c.serverIndex(entry.Name)
+	idx, err := serverIndex(c.Servers, entry.Name)
 	if err != nil {
 		return err
 	}
@@ -251,6 +251,70 @@ func (c *Config) MovePlugin(category Category, name string, opts ...MoveOption) 
 	return result, nil
 }
 
+// Server returns the entry holding the given server name, matching the name without regard to case and to
+// surrounding whitespace, as it is matched wherever one is supplied.
+// Returns an error naming every candidate when two entries hold the name under one key and neither is
+// named exactly.
+//
+// NOTE: A configuration written by an earlier release may hold two names sharing one key, so an exact name
+// selects one of the two.
+func Server(servers []ServerEntry, name string) (ServerEntry, error) {
+	idx, err := serverIndex(servers, name)
+	if err != nil {
+		return ServerEntry{}, err
+	}
+
+	return servers[idx], nil
+}
+
+// serverIndex returns the index of the entry holding the given server name.
+func serverIndex(servers []ServerEntry, name string) (int, error) {
+	// An entry named exactly is selected before the name is trimmed, so an entry whose stored name
+	// carries surrounding whitespace can still be named.
+	if idx := slices.IndexFunc(servers, func(s ServerEntry) bool { return s.Name == name }); idx >= 0 {
+		return idx, nil
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("server name cannot be empty")
+	}
+
+	key := domain.ServerName(name).Key()
+
+	matches := make([]int, 0, len(servers))
+	for i, s := range servers {
+		if domain.ServerName(s.Name).Key() == key {
+			matches = append(matches, i)
+		}
+	}
+
+	switch len(matches) {
+	case 0:
+		return 0, fmt.Errorf("server '%s' not found in configuration", name)
+	case 1:
+		return matches[0], nil
+	}
+
+	for _, i := range matches {
+		if servers[i].Name == name {
+			return i, nil
+		}
+	}
+
+	names := make([]string, 0, len(matches))
+	for _, i := range matches {
+		names = append(names, servers[i].Name)
+	}
+	slices.Sort(names)
+
+	return 0, fmt.Errorf(
+		"server '%s' matches more than one entry: %s, so name one of them exactly",
+		name,
+		strings.Join(names, ", "),
+	)
+}
+
 // keyFor generates a temporary version of the ServerEntry to be used as a composite key.
 // It consists of the name of the server and the package without version information.
 func keyFor(entry ServerEntry) serverKey {
@@ -294,60 +358,6 @@ func (c *Config) saveConfig() error {
 	}
 
 	return os.WriteFile(c.configFilePath, data, perms.RegularFile)
-}
-
-// serverIndex returns the index of the entry holding the given server name, matching the name without
-// regard to case and to surrounding whitespace, as it is matched wherever one is supplied.
-// Returns an error naming both entries when two of them hold the name under one key and neither is named
-// exactly.
-//
-// NOTE: A configuration written by an earlier release may hold two names sharing one key, so an exact name
-// selects one of the two.
-func (c *Config) serverIndex(name string) (int, error) {
-	// An entry named exactly is selected before the name is trimmed, so an entry whose stored name
-	// carries surrounding whitespace can still be named.
-	if idx := slices.IndexFunc(c.Servers, func(s ServerEntry) bool { return s.Name == name }); idx >= 0 {
-		return idx, nil
-	}
-
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return 0, fmt.Errorf("server name cannot be empty")
-	}
-
-	key := domain.ServerName(name).Key()
-
-	matches := make([]int, 0, len(c.Servers))
-	for i, s := range c.Servers {
-		if domain.ServerName(s.Name).Key() == key {
-			matches = append(matches, i)
-		}
-	}
-
-	switch len(matches) {
-	case 0:
-		return 0, fmt.Errorf("server '%s' not found in config", name)
-	case 1:
-		return matches[0], nil
-	}
-
-	for _, i := range matches {
-		if c.Servers[i].Name == name {
-			return i, nil
-		}
-	}
-
-	names := make([]string, 0, len(matches))
-	for _, i := range matches {
-		names = append(names, c.Servers[i].Name)
-	}
-	slices.Sort(names)
-
-	return 0, fmt.Errorf(
-		"server '%s' matches more than one entry: %s, so name one of them exactly",
-		name,
-		strings.Join(names, ", "),
-	)
 }
 
 // validate orchestrates validation of configuration structure.

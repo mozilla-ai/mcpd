@@ -1429,3 +1429,107 @@ func TestRemoveServer_SelectsAnEntryNamedExactly(t *testing.T) {
 	require.Len(t, cfg.Servers, 1)
 	require.Equal(t, "github", cfg.Servers[0].Name)
 }
+
+// TestServer pins how a supplied server name selects an entry, as every caller relies on one rule.
+func TestServer(t *testing.T) {
+	t.Parallel()
+
+	servers := []ServerEntry{
+		{
+			Name:    "GitHub",
+			Package: "uvx::a@1.0.0",
+		},
+		{
+			Name:    "github",
+			Package: "uvx::b@1.0.0",
+		},
+		{
+			Name:    " padded",
+			Package: "uvx::c@1.0.0",
+		},
+		{
+			Name:    "padded",
+			Package: "uvx::d@1.0.0",
+		},
+		{
+			Name:    "time",
+			Package: "uvx::e@1.0.0",
+		},
+	}
+
+	tests := []struct {
+		name          string
+		supplied      string
+		expectedIndex int
+		expectedError string
+	}{
+		{
+			name:          "a name held exactly selects its own entry",
+			supplied:      "github",
+			expectedIndex: 1,
+		},
+		{
+			name:          "the other name held exactly selects the other entry",
+			supplied:      "GitHub",
+			expectedIndex: 0,
+		},
+		{
+			name:          "a stored name keeping whitespace is selected by that name",
+			supplied:      " padded",
+			expectedIndex: 2,
+		},
+		{
+			name:          "the trimmed sibling of a stored name keeping whitespace selects its own entry",
+			supplied:      "padded",
+			expectedIndex: 3,
+		},
+		{
+			name:          "a padded name two entries hold under one key selects the one named exactly",
+			supplied:      "  github  ",
+			expectedIndex: 1,
+		},
+		{
+			name:          "a name no entry holds exactly is matched without regard to case",
+			supplied:      "TIME",
+			expectedIndex: 4,
+		},
+		{
+			name:          "a name no entry holds exactly is matched without regard to whitespace",
+			supplied:      "  time  ",
+			expectedIndex: 4,
+		},
+		{
+			name:          "a name two entries hold under one key is refused",
+			supplied:      "GITHUB",
+			expectedError: "server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly",
+		},
+		{
+			name:          "a name no entry holds is reported",
+			supplied:      "absent",
+			expectedError: "server 'absent' not found in configuration",
+		},
+		{
+			name:          "an empty name is refused",
+			supplied:      "   ",
+			expectedError: "server name cannot be empty",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			entry, err := Server(servers, tc.supplied)
+
+			if tc.expectedError != "" {
+				require.EqualError(t, err, tc.expectedError)
+				require.Equal(t, ServerEntry{}, entry)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, servers[tc.expectedIndex], entry)
+		})
+	}
+}
