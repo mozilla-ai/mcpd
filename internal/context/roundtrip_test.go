@@ -97,6 +97,8 @@ TOKEN = "${FILESYSTEM_REFERENCE}"
 	require.NotContains(t, string(saved), "github-resolved")
 }
 
+// TestUpsert_KeepsAReferenceTheFileHolds pins that a write leaves the entry's own untouched values as the
+// file holds them, rather than saving the form the loader resolved for the caller to read.
 func TestUpsert_KeepsAReferenceTheFileHolds(t *testing.T) {
 	t.Setenv("REFERENCED_VALUE", "resolved")
 

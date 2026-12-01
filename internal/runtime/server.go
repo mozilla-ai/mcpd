@@ -763,8 +763,9 @@ func (s *Server) filterArgs() []string {
 	srvName := strings.ReplaceAll(strings.ToUpper(s.Name().String()), "-", "_")
 	args := s.Args()
 
-	var filtered []string
+	filtered := make([]string, 0, len(s.RawArgs))
 
+	// args[i] pairs with s.RawArgs[i]: Args reports one resolved value per stored value, in order.
 	for i, rawArg := range s.RawArgs {
 		if containsIllegalReference(srvName, rawArg) {
 			continue // Ignored - raw value contains cross-server reference

@@ -155,6 +155,9 @@ func (c *ExecutionContextConfig) SaveExportedConfig() error {
 // If the context is new and non-empty, it adds it.
 // Returns the operation performed (Created, Updated, Deleted, or Noop),
 // and writes changes to disk if applicable.
+//
+// NOTE: Noop accompanies an error as well as a successful no-change call, so a caller must read the
+// error before the result.
 func (c *ExecutionContextConfig) Upsert(ec ServerExecutionContext) (UpsertResult, error) {
 	if strings.TrimSpace(ec.Name) == "" {
 		return Noop, fmt.Errorf("server name cannot be empty")
@@ -218,7 +221,7 @@ func (s ServerExecutionContext) Equals(b ServerExecutionContext) bool {
 		return false
 	}
 
-	if len(s.RawEnv) != len(b.RawEnv) || !maps.Equal(s.RawEnv, b.RawEnv) {
+	if !maps.Equal(s.RawEnv, b.RawEnv) {
 		return false
 	}
 
