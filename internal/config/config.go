@@ -153,10 +153,20 @@ func (c *Config) UpdateServer(entry ServerEntry) error {
 	return nil
 }
 
-// ListServers returns a copy of the currently configured server entries.
-// This provides read-only access to the internal configuration without exposing direct mutation of the underlying slice.
+// ListServers returns a deep copy of the currently configured server entries.
+// This provides read-only access to the internal configuration: callers may modify or sort the returned entries,
+// including their slices and maps, without affecting the live configuration.
 func (c *Config) ListServers() []ServerEntry {
-	return slices.Clone(c.Servers)
+	if c.Servers == nil {
+		return nil
+	}
+
+	servers := make([]ServerEntry, len(c.Servers))
+	for i := range c.Servers {
+		servers[i] = c.Servers[i].clone()
+	}
+
+	return servers
 }
 
 // SaveConfig saves the current configuration to the config file.
