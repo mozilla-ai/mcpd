@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -13,7 +14,6 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/config"
 	"github.com/mozilla-ai/mcpd/internal/context"
 	"github.com/mozilla-ai/mcpd/internal/perms"
-	"github.com/mozilla-ai/mcpd/internal/perms/permstest"
 )
 
 // TestExecutionContextPermissions verifies that execution context files
@@ -45,7 +45,7 @@ func TestExecutionContextPermissions(t *testing.T) {
 	info, err := os.Stat(configPath)
 	require.NoError(t, err)
 	require.False(t, info.IsDir())
-	permstest.RequireMode(
+	requireMode(
 		t,
 		perms.SecureFile,
 		info,
@@ -57,7 +57,7 @@ func TestExecutionContextPermissions(t *testing.T) {
 	parentInfo, err := os.Stat(parentDir)
 	require.NoError(t, err)
 	require.True(t, parentInfo.IsDir())
-	permstest.RequireMode(
+	requireMode(
 		t,
 		perms.SecureDir,
 		parentInfo,
@@ -82,7 +82,7 @@ func TestConfigFilePermissions(t *testing.T) {
 	info, err := os.Stat(configPath)
 	require.NoError(t, err)
 	require.False(t, info.IsDir())
-	permstest.RequireMode(
+	requireMode(
 		t,
 		perms.RegularFile,
 		info,
@@ -113,7 +113,7 @@ func TestCacheDirectoryPermissions(t *testing.T) {
 	info, err := os.Stat(cacheDir)
 	require.NoError(t, err)
 	require.True(t, info.IsDir())
-	permstest.RequireMode(
+	requireMode(
 		t,
 		perms.RegularDir,
 		info,
@@ -151,7 +151,7 @@ func TestDotEnvFilePermissions(t *testing.T) {
 	info, err := os.Stat(dotenvPath)
 	require.NoError(t, err)
 	require.False(t, info.IsDir())
-	permstest.RequireMode(t, perms.RegularFile, info, "Exported dotenv file should have regular permissions (0644)")
+	requireMode(t, perms.RegularFile, info, "Exported dotenv file should have regular permissions (0644)")
 }
 
 // TestLogFilePermissions verifies that log files
@@ -176,7 +176,7 @@ func TestLogFilePermissions(t *testing.T) {
 	info, err := os.Stat(logPath)
 	require.NoError(t, err)
 	require.False(t, info.IsDir())
-	permstest.RequireMode(t, perms.RegularFile, info, "Log file should be created with regular permissions (0644)")
+	requireMode(t, perms.RegularFile, info, "Log file should be created with regular permissions (0644)")
 }
 
 // TestPermissionConsistency verifies that different types of files
@@ -230,7 +230,7 @@ func TestPermissionConsistency(t *testing.T) {
 			// Verify permissions are as expected.
 			info, err := os.Stat(fileInfo.path)
 			require.NoError(t, err)
-			permstest.RequireMode(t, fileInfo.perm, info, "%s should have correct permissions", fileInfo.description)
+			requireMode(t, fileInfo.perm, info, "%s should have correct permissions", fileInfo.description)
 
 			// Verify security classification is correct.
 			if fileInfo.isSecure {
@@ -284,7 +284,7 @@ func TestDirectoryPermissionConsistency(t *testing.T) {
 			info, err := os.Stat(dirInfo.path)
 			require.NoError(t, err)
 			require.True(t, info.IsDir())
-			permstest.RequireMode(t, dirInfo.perm, info, "%s should have correct permissions", dirInfo.description)
+			requireMode(t, dirInfo.perm, info, "%s should have correct permissions", dirInfo.description)
 
 			// Verify security classification is correct.
 			if dirInfo.isSecure {
@@ -296,4 +296,17 @@ func TestDirectoryPermissionConsistency(t *testing.T) {
 			}
 		})
 	}
+}
+
+// requireMode asserts that the on-disk permission bits of info match expected.
+// The assertion is not applied where the platform does not enforce POSIX mode bits, so the
+// surrounding test still verifies that the file or directory was created.
+func requireMode(t *testing.T, expected os.FileMode, info os.FileInfo, msgAndArgs ...any) {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	require.Equal(t, expected, info.Mode().Perm(), msgAndArgs...)
 }

@@ -4,13 +4,13 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
 	"github.com/mozilla-ai/mcpd/internal/files/filestest"
 	"github.com/mozilla-ai/mcpd/internal/perms"
-	"github.com/mozilla-ai/mcpd/internal/perms/permstest"
 )
 
 func TestAppDirName(t *testing.T) {
@@ -300,7 +300,7 @@ func TestEnsureAtLeastSecureDir(t *testing.T) {
 		{
 			name: "rejects directory with less restrictive permissions",
 			setup: func(t *testing.T) string {
-				permstest.SkipWithoutPOSIXPermissions(t)
+				skipWithoutPOSIXPermissions(t)
 				dir := filepath.Join(t.TempDir(), "less-restrictive")
 				require.NoError(t, os.Mkdir(dir, 0o755))
 				return dir
@@ -346,7 +346,7 @@ func TestEnsureAtLeastSecureDirWithNestedPaths(t *testing.T) {
 
 func TestEnsureAtLeastSecureDirErrorMessages(t *testing.T) {
 	t.Parallel()
-	permstest.SkipWithoutPOSIXPermissions(t)
+	skipWithoutPOSIXPermissions(t)
 
 	tempDir := t.TempDir()
 	tooOpen := filepath.Join(tempDir, "too-open")
@@ -398,7 +398,7 @@ func TestEnsureAtLeastRegularDir(t *testing.T) {
 		{
 			name: "rejects directory with less restrictive permissions",
 			setup: func(t *testing.T) string {
-				permstest.SkipWithoutPOSIXPermissions(t)
+				skipWithoutPOSIXPermissions(t)
 				dir := filepath.Join(t.TempDir(), "less-restrictive")
 				// NOTE: os.Mkdir applies the process umask, so passing 0o777 does not guarantee
 				// world-writable permissions (e.g. 0o777 &^ 0o022 = 0o755 on most systems).
@@ -449,7 +449,7 @@ func TestEnsureAtLeastRegularDirWithNestedPaths(t *testing.T) {
 
 func TestEnsureAtLeastRegularDirErrorMessages(t *testing.T) {
 	t.Parallel()
-	permstest.SkipWithoutPOSIXPermissions(t)
+	skipWithoutPOSIXPermissions(t)
 
 	tempDir := t.TempDir()
 	tooOpen := filepath.Join(tempDir, "too-open")
@@ -640,9 +640,25 @@ func TestDiscoverExecutablesWithPaths(t *testing.T) {
 func testRequireDirPermissionAcceptable(t *testing.T, info os.FileInfo, required os.FileMode) {
 	t.Helper()
 
-	if !permstest.Enforced() {
+	if !posixPermsEnforced() {
 		return
 	}
 
 	require.True(t, isPermissionAcceptable(info.Mode().Perm(), required))
+}
+
+// posixPermsEnforced reports whether the current platform enforces POSIX permission mode bits.
+// Windows reports 0666 for every file and 0777 for every directory, whatever mode was requested.
+func posixPermsEnforced() bool {
+	return runtime.GOOS != "windows"
+}
+
+// skipWithoutPOSIXPermissions skips the test when the platform does not enforce POSIX mode bits.
+// Use it for tests whose premise needs them, such as creating a deliberately too-permissive directory.
+func skipWithoutPOSIXPermissions(t *testing.T) {
+	t.Helper()
+
+	if !posixPermsEnforced() {
+		t.Skip("POSIX permissions are not enforced on this platform")
+	}
 }
