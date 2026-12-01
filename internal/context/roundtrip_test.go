@@ -64,6 +64,28 @@ func TestNewExportedContext_SavesTheValuesAsGiven(t *testing.T) {
 	require.NotContains(t, string(saved), "resolved")
 }
 
+// TestSaveConfig_KeepsAModeTheOperatorTightened pins that a save does not widen access to the file it
+// replaces. The replacement carries the mode the save path asks for, which would otherwise undo a
+// restriction the operator put on the stored file.
+func TestSaveConfig_KeepsAModeTheOperatorTightened(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+
+	path := filepath.Join(dir, "exported.toml")
+	require.NoError(t, os.WriteFile(path, []byte("\n"), 0o600))
+
+	cfg := NewExecutionContextConfig(path)
+	cfg.Servers["github"] = NewExportedContext("github", nil, map[string]string{"TOKEN": "kept"})
+
+	require.NoError(t, cfg.SaveExportedConfig())
+
+	info, err := os.Stat(path)
+	require.NoError(t, err)
+	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the mode the stored file held is kept")
+}
+
 // TestSaveConfig_ReplacesTheFileRatherThanRewritingIt pins that a save puts a new file in place of the
 // stored one. A file rewritten where it stands is empty from the moment it is opened, so a write that
 // fails part way through loses the configuration it was replacing.

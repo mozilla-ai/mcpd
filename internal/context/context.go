@@ -369,19 +369,46 @@ func (c *ExecutionContextConfig) saveConfig(
 		return fmt.Errorf("could not ensure execution context directory exists: %w", err)
 	}
 
-	tmpPath, err := c.writeTempConfig(path, fileMode)
+	target, mode := storedTarget(path, fileMode)
+
+	tmpPath, err := c.writeTempConfig(target, mode)
 	if err != nil {
 		return err
 	}
 
-	if err := os.Rename(tmpPath, path); err != nil {
+	if err := os.Rename(tmpPath, target); err != nil {
 		return errors.Join(
-			fmt.Errorf("could not replace execution context file '%s': %w", path, err),
+			fmt.Errorf("could not replace execution context file '%s': %w", target, err),
 			os.Remove(tmpPath),
 		)
 	}
 
 	return nil
+}
+
+// storedTarget reports the file a save replaces and the mode to give it.
+//
+// NOTE: A path naming a symlink resolves to the file it names, so the link survives the save. Replacing
+// the link would leave that file holding what it held before, with every later read taking the new
+// location instead. A mode already at least as restrictive as the requested one is kept, so a save never
+// widens access to a file an operator tightened.
+func storedTarget(path string, fileMode os.FileMode) (string, os.FileMode) {
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		// Nothing is stored at the path yet, so there is no link to follow and no mode to keep.
+		return path, fileMode
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return resolved, fileMode
+	}
+
+	if held := info.Mode().Perm(); held & ^fileMode == 0 {
+		return resolved, held
+	}
+
+	return resolved, fileMode
 }
 
 // writeTempConfig encodes the configuration into a new file beside the given path and reports where that
@@ -424,6 +451,12 @@ func (c *ExecutionContextConfig) writeTempConfig(
 
 	if encErr := toml.NewEncoder(f).Encode(c); encErr != nil {
 		return tmpPath, fmt.Errorf("could not encode execution context to file '%s': %w", path, encErr)
+	}
+
+	// NOTE: The contents reach the device before the caller renames the file into place. A rename can
+	// otherwise be durable while the contents are not, which loses the configuration it replaced.
+	if syncErr := f.Sync(); syncErr != nil {
+		return tmpPath, fmt.Errorf("could not flush the file replacing '%s': %w", path, syncErr)
 	}
 
 	return tmpPath, nil
