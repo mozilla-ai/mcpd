@@ -1,6 +1,7 @@
 package config
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -140,6 +141,20 @@ type argEntry struct {
 type serverKey struct {
 	Name    string
 	Package string // NOTE: without version
+}
+
+// clone returns a deep copy of the entry, so that no slice or map is shared with the receiver.
+// Every reference-typed field of ServerEntry must be copied here.
+func (s *ServerEntry) clone() ServerEntry {
+	c := *s
+	c.Tools = slices.Clone(s.Tools)
+	c.RequiredEnvVars = slices.Clone(s.RequiredEnvVars)
+	c.RequiredPositionalArgs = slices.Clone(s.RequiredPositionalArgs)
+	c.RequiredValueArgs = slices.Clone(s.RequiredValueArgs)
+	c.RequiredBoolArgs = slices.Clone(s.RequiredBoolArgs)
+	c.Volumes = maps.Clone(s.Volumes)
+
+	return c
 }
 
 func (s *ServerEntry) PackageVersion() string {
