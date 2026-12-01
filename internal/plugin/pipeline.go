@@ -181,11 +181,13 @@ func (p *pipeline) HandleResponse(ctx context.Context, resp *HTTPResponse) (*HTT
 				return nil, err
 			}
 
+			p.logUnappliedResponseChange(inst.Name(), props.Mode.CanModify(), pluginResp)
 			p.logUnappliedResponseFields(inst.Name(), props.Mode.CanModify(), currentResp.StatusCode, pluginResp)
 			p.logUnappliedStopHeaders(inst.Name(), pluginResp)
 
 			if props.Mode.CanModify() {
 				currentResp = mergeResponseModification(currentResp, pluginResp)
+				currentResp = applyResponseChange(currentResp, pluginResp)
 			}
 
 			return pluginResp, nil
@@ -501,6 +503,43 @@ func (p *pipeline) logUnappliedRequestFields(name string, canModify bool, req *H
 	}
 }
 
+// logUnappliedResponseChange logs the parts of the change in mod that the pipeline does not apply, so a
+// plugin author can see that a change their plugin stated had no effect.
+// canModify reports whether the plugin's category may modify at all.
+//
+// NOTE: Only header names are logged. A header value or a body may carry a credential or client data.
+func (p *pipeline) logUnappliedResponseChange(name string, canModify bool, mod *HTTPResponse) {
+	if mod == nil || mod.Change == nil || !mod.Continue {
+		return
+	}
+
+	// NOTE: mcpd applies no header removal on either flow, so this reports every name a plugin asks
+	// to remove rather than only the ones it declines for another reason.
+	if removed := canonicalHeaderNames(mod.Change.RemoveHeaders); len(removed) > 0 {
+		p.logger.Warn("ignoring response headers a plugin asked to remove", "plugin", name, "headers", removed)
+	}
+
+	if mod.Change.StatusCode != nil {
+		p.logger.Warn("ignoring status code set by a plugin that continues the pipeline",
+			"plugin", name, "status", *mod.Change.StatusCode)
+	}
+
+	_, bodyChanged := mod.Change.ReplacementBody()
+	if len(mod.Change.SetHeaders) == 0 && !bodyChanged {
+		return
+	}
+
+	if !canModify {
+		p.logger.Warn("ignoring response modification from a category that may not modify", "plugin", name)
+
+		return
+	}
+
+	if reserved := reservedHeaderNames(mod.Change.SetHeaders); len(reserved) > 0 {
+		p.logger.Warn("ignoring reserved response headers set by plugin", "plugin", name, "headers", reserved)
+	}
+}
+
 // logUnappliedResponseFields logs the parts of mod that the pipeline does not apply, so a plugin author can
 // see that a change their plugin asked for had no effect.
 // canModify reports whether the plugin's category may modify at all, and status is the status code the
@@ -566,6 +605,37 @@ func applyRequestChange(req *HTTPRequest, change *Change) *HTTPRequest {
 
 	if len(change.SetHeaders) != 0 {
 		merged.Headers = mergeHeaders(req.Headers, change.SetHeaders)
+	}
+
+	if bodyChanged {
+		merged.Body = body
+	}
+
+	return &merged
+}
+
+// applyResponseChange returns resp with the headers and the body that the change in mod states applied
+// to a copy of it. It returns resp itself when mod states no change, or none that mcpd applies, so a
+// caller can tell the two apart by identity.
+//
+// NOTE: The status code is not applied. A plugin that continues the pipeline is adjusting a response
+// rather than authoring one, and it reports a status code of its own by stopping the pipeline instead.
+// A header removal is not applied either, because the response mcpd writes carries the headers to set
+// rather than the ones to drop. logUnappliedResponseChange reports both.
+func applyResponseChange(resp *HTTPResponse, mod *HTTPResponse) *HTTPResponse {
+	if mod == nil || mod.Change == nil || !mod.Continue {
+		return resp
+	}
+
+	body, bodyChanged := mod.Change.ReplacementBody()
+	if len(mod.Change.SetHeaders) == 0 && !bodyChanged {
+		return resp
+	}
+
+	merged := *resp
+
+	if len(mod.Change.SetHeaders) != 0 {
+		merged.Headers = mergeHeaders(resp.Headers, mod.Change.SetHeaders)
 	}
 
 	if bodyChanged {

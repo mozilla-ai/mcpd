@@ -62,6 +62,9 @@ type testContentPlugin struct {
 	// requestChange is stated as the plugin's change on the request flow when it is not nil, as a
 	// plugin built against the current contract states one.
 	requestChange *Change
+
+	// responseChange is stated as the plugin's change on the response flow when it is not nil.
+	responseChange *Change
 }
 
 // testTrackingPlugin is a mock that calls callbacks to track execution.
@@ -149,7 +152,7 @@ func (c *testContentPlugin) HandleRequest(ctx context.Context, req *HTTPRequest)
 func (c *testContentPlugin) HandleResponse(ctx context.Context, resp *HTTPResponse) (*HTTPResponse, error) {
 	c.seenResponseBodies = append(c.seenResponseBodies, string(resp.Body))
 
-	out := &HTTPResponse{Continue: true}
+	out := &HTTPResponse{Continue: true, Change: c.responseChange}
 	if c.rewriteResponseStatus != 0 {
 		out.StatusCode = c.rewriteResponseStatus
 	}
@@ -1514,4 +1517,119 @@ func TestPipeline_HandleRequest_SkipsAReservedHeaderInAStatedChange(t *testing.T
 	require.NotContains(t, logged, "super-secret-value")
 
 	require.Empty(t, resp.ModifiedRequest.Headers.Get("Proxy-Authorization"))
+}
+
+// TestPipeline_HandleResponse_AppliesAStatedChange pins that a change a plugin states on the response
+// flow is applied to the response the client receives.
+func TestPipeline_HandleResponse_AppliesAStatedChange(t *testing.T) {
+	t.Parallel()
+
+	content := &testContentPlugin{responseChange: &Change{
+		SetHeaders: http.Header{"Set-Cookie": {"a=1", "b=2"}},
+		Body:       []byte("redacted"),
+	}}
+	p := newTestContentPipeline(t, content)
+
+	result, err := p.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+		Headers:    http.Header{"X-Kept": {"same"}},
+		Body:       []byte("original"),
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, []byte("redacted"), result.Body)
+	require.Equal(t, []string{"a=1", "b=2"}, result.Headers.Values("Set-Cookie"))
+	require.Equal(t, "same", result.Headers.Get("X-Kept"))
+	require.Equal(t, int32(http.StatusOK), result.StatusCode)
+}
+
+// TestPipeline_HandleResponse_AStatedChangeClearsTheBody pins that a plugin can empty a response body.
+func TestPipeline_HandleResponse_AStatedChangeClearsTheBody(t *testing.T) {
+	t.Parallel()
+
+	content := &testContentPlugin{responseChange: &Change{Body: []byte{}}}
+	p := newTestContentPipeline(t, content)
+
+	result, err := p.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+		Body:       []byte("original"),
+	})
+	require.NoError(t, err)
+
+	require.Empty(t, result.Body)
+}
+
+// TestPipeline_HandleResponse_LogsADeclinedStatusCodeInAStatedChange pins that mcpd keeps declining a
+// status code from a plugin that continues the pipeline, and says so, now that the contract lets a
+// plugin state one.
+func TestPipeline_HandleResponse_LogsADeclinedStatusCodeInAStatedChange(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	status := int32(http.StatusServiceUnavailable)
+	content := &testContentPlugin{responseChange: &Change{StatusCode: &status}}
+	p := newTestLoggingPipeline(t, &buf, config.CategoryContent, content)
+
+	result, err := p.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+	})
+	require.NoError(t, err)
+
+	require.Contains(t, buf.String(), "ignoring status code set by a plugin that continues the pipeline")
+	require.Equal(t, int32(http.StatusOK), result.StatusCode)
+}
+
+// TestPipeline_HandleResponse_LogsADeclinedHeaderRemoval pins that mcpd tells a plugin author it does
+// not remove a response header, rather than accepting the change and dropping it.
+func TestPipeline_HandleResponse_LogsADeclinedHeaderRemoval(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	content := &testContentPlugin{responseChange: &Change{RemoveHeaders: []string{"set-cookie"}}}
+	p := newTestLoggingPipeline(t, &buf, config.CategoryContent, content)
+
+	result, err := p.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+		Headers:    http.Header{"Set-Cookie": {"session=secret-value"}},
+	})
+	require.NoError(t, err)
+
+	logged := buf.String()
+	require.Contains(t, logged, "ignoring response headers a plugin asked to remove")
+	require.Contains(t, logged, "Set-Cookie")
+	require.NotContains(t, logged, "secret-value")
+
+	require.Equal(t, "session=secret-value", result.Headers.Get("Set-Cookie"))
+}
+
+// TestPipeline_HandleResponse_SkipsAReservedHeaderInAStatedChange pins that the reserved set holds for
+// a stated change on the response flow.
+func TestPipeline_HandleResponse_SkipsAReservedHeaderInAStatedChange(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	content := &testContentPlugin{responseChange: &Change{
+		SetHeaders: http.Header{"Transfer-Encoding": {"chunked-super-secret-value"}},
+	}}
+	p := newTestLoggingPipeline(t, &buf, config.CategoryContent, content)
+
+	result, err := p.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+	})
+	require.NoError(t, err)
+
+	logged := buf.String()
+	require.Contains(t, logged, "ignoring reserved response headers set by plugin")
+	require.Contains(t, logged, "Transfer-Encoding")
+	require.NotContains(t, logged, "super-secret-value")
+
+	require.Empty(t, result.Headers.Get("Transfer-Encoding"))
 }

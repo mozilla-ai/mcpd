@@ -523,3 +523,52 @@ func TestMiddleware_AStatedChangeClearsTheRequestBody(t *testing.T) {
 	require.Empty(t, seenBody, "the handler must receive the cleared body")
 	require.Empty(t, buf.String())
 }
+
+// TestMiddleware_AStatedChangeClearsTheResponseBody pins that a cleared response body reaches the
+// client, so a redaction plugin that empties a body is not written through as the original.
+func TestMiddleware_AStatedChangeClearsTheResponseBody(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	content := &testContentPlugin{responseChange: &Change{Body: []byte{}}}
+	p := newTestLoggingPipeline(t, &buf, config.CategoryContent, content)
+
+	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("upstream"))
+	})
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/original", nil)
+	p.Middleware()(nextHandler).ServeHTTP(recorder, req)
+
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Empty(t, recorder.Body.String(), "the client must receive the cleared body")
+	require.Empty(t, buf.String())
+}
+
+// TestMiddleware_AStatedChangeDropsOneValueOfARepeatedHeader pins that a plugin can remove one value of
+// a repeated header by declaring the values it wants kept. A plugin reads every value, so stating fewer
+// is a deliberate change rather than an echo of the one value it could see.
+func TestMiddleware_AStatedChangeDropsOneValueOfARepeatedHeader(t *testing.T) {
+	t.Parallel()
+
+	content := &testContentPlugin{responseChange: &Change{
+		SetHeaders: http.Header{"Set-Cookie": {"a=1"}},
+	}}
+	p := newTestContentPipeline(t, content)
+
+	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Add("Set-Cookie", "a=1")
+		w.Header().Add("Set-Cookie", "b=2")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("upstream"))
+	})
+
+	recorder := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/original", nil)
+	p.Middleware()(nextHandler).ServeHTTP(recorder, req)
+
+	require.Equal(t, []string{"a=1"}, recorder.Result().Header.Values("Set-Cookie"))
+}

@@ -45,6 +45,10 @@ type stubPluginClient struct {
 	// requestChange is returned as the change the plugin states for the request flow when it is not
 	// nil, as a plugin built against the current contract states one.
 	requestChange *pluginv1.RequestChange
+
+	// responseChange is returned as the change the plugin states for the response flow when it is
+	// not nil.
+	responseChange *pluginv1.ResponseChange
 }
 
 // stopResponse returns the response a stopping plugin authors, with its headers in both wire fields
@@ -147,7 +151,11 @@ func (s *stubPluginClient) HandleRequest(
 		return s.stopResponse(), nil
 	}
 
-	out := &pluginv1.HTTPResponse{Continue: true, RequestChange: s.requestChange}
+	out := &pluginv1.HTTPResponse{
+		Continue:       true,
+		RequestChange:  s.requestChange,
+		ResponseChange: s.responseChange,
+	}
 	if !s.echoRequestHeaders && s.extraRequestHeaders == nil && s.rewriteRequestBody == "" {
 		return out, nil
 	}
@@ -186,7 +194,11 @@ func (s *stubPluginClient) HandleResponse(
 		return s.stopResponse(), nil
 	}
 
-	out := &pluginv1.HTTPResponse{Continue: true, RequestChange: s.requestChange}
+	out := &pluginv1.HTTPResponse{
+		Continue:       true,
+		RequestChange:  s.requestChange,
+		ResponseChange: s.responseChange,
+	}
 	if !s.echoResponseHeaders && s.extraResponseHeaders == nil {
 		return out, nil
 	}
@@ -496,4 +508,51 @@ func TestGRPCAdapter_HandleResponse_DiscardsARequestChange(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Nil(t, result.Change)
+}
+
+// TestGRPCAdapter_HandleResponse_ReadsAStatedChange pins that a change a plugin states on the response
+// flow reaches mcpd, including the status code, which mcpd reads so it can report declining it.
+func TestGRPCAdapter_HandleResponse_ReadsAStatedChange(t *testing.T) {
+	t.Parallel()
+
+	status := int32(http.StatusServiceUnavailable)
+	client := &stubPluginClient{responseChange: &pluginv1.ResponseChange{
+		SetHeaders:    map[string]*pluginv1.HeaderValues{"Set-Cookie": {Values: []string{"a=1", "b=2"}}},
+		RemoveHeaders: []string{"X-Internal"},
+		StatusCode:    &status,
+		Body:          []byte("redacted"),
+	}}
+	adapter := newTestAdapter(t, client)
+
+	result, err := adapter.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+	})
+	require.NoError(t, err)
+
+	require.NotNil(t, result.Change)
+	require.Equal(t, []string{"a=1", "b=2"}, result.Change.SetHeaders.Values("Set-Cookie"))
+	require.Equal(t, []string{"X-Internal"}, result.Change.RemoveHeaders)
+	require.Equal(t, &status, result.Change.StatusCode)
+
+	body, ok := result.Change.ReplacementBody()
+	require.True(t, ok)
+	require.Equal(t, []byte("redacted"), body)
+}
+
+// TestGRPCAdapter_HandleRequest_DiscardsAResponseChange pins the contract's flow rule in the other
+// direction: a change for the response flow means nothing on the request flow.
+func TestGRPCAdapter_HandleRequest_DiscardsAResponseChange(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{responseChange: &pluginv1.ResponseChange{Body: []byte("redacted")}}
+	adapter := newTestAdapter(t, client)
+
+	resp, err := adapter.HandleRequest(context.Background(), &HTTPRequest{
+		Method: http.MethodGet,
+		Path:   "/original",
+	})
+	require.NoError(t, err)
+
+	require.Nil(t, resp.Change)
 }

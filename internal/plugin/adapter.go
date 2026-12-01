@@ -166,6 +166,12 @@ func (a *GRPCAdapter) HandleResponse(ctx context.Context, resp *HTTPResponse) (*
 		Body:       grpcResult.Body,
 	}
 
+	if c := grpcResult.GetResponseChange(); c != nil {
+		result.Change = responseChange(c)
+
+		return result, nil
+	}
+
 	if mod := modifiedRequest(grpcResult); mod != nil {
 		result.ModifiedRequest = &HTTPRequest{
 			Method:  mod.Method,
@@ -283,6 +289,16 @@ func requestChange(c *pluginv1.RequestChange) *Change {
 		Body:          c.GetBody(),
 		RemoveHeaders: c.GetRemoveHeaders(),
 		SetHeaders:    expandHeaders(nil, c.GetSetHeaders()),
+	}
+}
+
+// responseChange returns the change a plugin stated for the response flow, as mcpd's own type.
+func responseChange(c *pluginv1.ResponseChange) *Change {
+	return &Change{
+		Body:          c.GetBody(),
+		RemoveHeaders: c.GetRemoveHeaders(),
+		SetHeaders:    expandHeaders(nil, c.GetSetHeaders()),
+		StatusCode:    c.StatusCode,
 	}
 }
 
