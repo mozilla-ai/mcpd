@@ -7,6 +7,8 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/mozilla-ai/mcpd/internal/perms"
 )
 
 // writeContextFile writes the given execution context content to a new file and returns its path.
@@ -60,6 +62,77 @@ func TestNewExportedContext_SavesTheValuesAsGiven(t *testing.T) {
 
 	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
 	require.NotContains(t, string(saved), "resolved")
+}
+
+// TestSaveConfig_ReplacesTheFileRatherThanRewritingIt pins that a save puts a new file in place of the
+// stored one. A file rewritten where it stands is empty from the moment it is opened, so a write that
+// fails part way through loses the configuration it was replacing.
+func TestSaveConfig_ReplacesTheFileRatherThanRewritingIt(t *testing.T) {
+	t.Parallel()
+
+	path := writeContextFile(t, `[servers.github.env]
+TOKEN = "kept"
+`)
+
+	before, err := os.Stat(path)
+	require.NoError(t, err)
+
+	cfg, err := (&DefaultLoader{}).Load(path)
+	require.NoError(t, err)
+
+	srv, ok := cfg.Get("github")
+	require.True(t, ok)
+
+	res, err := cfg.Upsert(srv.WithEnv(map[string]string{"TOKEN": "changed"}))
+	require.NoError(t, err)
+	require.Equal(t, Updated, res)
+
+	after, err := os.Stat(path)
+	require.NoError(t, err)
+
+	require.False(t, os.SameFile(before, after), "the stored file was replaced rather than rewritten")
+}
+
+// TestSaveConfig_SetsThePermissionsEachSavePathAsksFor pins the mode of the file a save leaves in place.
+// The replacement file is created private to this user, so each save sets the mode it wants rather than
+// inheriting one, and an exported context stays readable where a runtime context does not.
+func TestSaveConfig_SetsThePermissionsEachSavePathAsksFor(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		save     func(*ExecutionContextConfig) error
+		expected os.FileMode
+	}{
+		{
+			name:     "a runtime context is private to this user",
+			save:     (*ExecutionContextConfig).SaveConfig,
+			expected: perms.SecureFile,
+		},
+		{
+			name:     "an exported context is readable",
+			save:     (*ExecutionContextConfig).SaveExportedConfig,
+			expected: perms.RegularFile,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			require.NoError(t, os.Chmod(dir, 0o700))
+
+			cfg := NewExecutionContextConfig(filepath.Join(dir, "secrets.toml"))
+			cfg.Servers["github"] = NewExportedContext("github", nil, map[string]string{"TOKEN": "kept"})
+
+			require.NoError(t, tc.save(cfg))
+
+			info, err := os.Stat(cfg.filePath)
+			require.NoError(t, err)
+			require.Equal(t, tc.expected, info.Mode().Perm())
+		})
+	}
 }
 
 // TestUpsert_KeepsAReferenceAnotherServerHolds pins that writing one server leaves a second server's
@@ -124,4 +197,43 @@ func TestUpsert_KeepsAReferenceTheFileHolds(t *testing.T) {
 	require.Contains(t, string(saved), "UNRELATED", "the change reaches the file")
 	require.Contains(t, string(saved), "${REFERENCED_VALUE}")
 	require.NotContains(t, string(saved), "resolved")
+}
+
+// TestUpsert_LeavesEverythingAsFoundWhenTheSaveFails pins that a failed save reports Noop truthfully:
+// the stored file still holds what it held, and the entry in memory still matches it.
+func TestUpsert_LeavesEverythingAsFoundWhenTheSaveFails(t *testing.T) {
+	t.Parallel()
+
+	path := writeContextFile(t, `[servers.github.env]
+TOKEN = "kept"
+`)
+	dir := filepath.Dir(path)
+
+	cfg, err := (&DefaultLoader{}).Load(path)
+	require.NoError(t, err)
+
+	srv, ok := cfg.Get("github")
+	require.True(t, ok)
+
+	// A directory that cannot be written to is the cheapest save failure to arrange, because the
+	// replacement file cannot be created in it.
+	require.NoError(t, os.Chmod(dir, 0o500))
+	t.Cleanup(func() {
+		_ = os.Chmod(dir, 0o700)
+	})
+
+	res, err := cfg.Upsert(srv.WithEnv(map[string]string{"TOKEN": "changed"}))
+	require.Error(t, err)
+	require.Equal(t, Noop, res)
+
+	held, ok := cfg.Get("github")
+	require.True(t, ok)
+	require.Equal(t, map[string]string{"TOKEN": "kept"}, held.RawEnv, "the entry in memory is as it was found")
+
+	require.NoError(t, os.Chmod(dir, 0o700))
+
+	saved, err := os.ReadFile(path)
+	require.NoError(t, err)
+	require.Contains(t, string(saved), `TOKEN = "kept"`, "the stored file is as it was found")
+	require.NotContains(t, string(saved), "changed")
 }

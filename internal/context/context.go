@@ -193,6 +193,14 @@ func (c *ExecutionContextConfig) Upsert(ec ServerExecutionContext) (UpsertResult
 	}
 
 	if err := c.SaveConfig(); err != nil {
+		// The entry is put back, so a save that fails leaves this value holding what the stored file
+		// holds and makes the reported Noop true of both.
+		if exists {
+			c.Servers[key] = current
+		} else {
+			delete(c.Servers, key)
+		}
+
 		return Noop, fmt.Errorf("error saving execution context config: %w", err)
 	}
 
@@ -345,10 +353,12 @@ func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 }
 
 // saveConfig saves the execution context configuration to a file with the specified directory and file permissions.
+// The stored file is replaced rather than rewritten, so a save that fails leaves the configuration that
+// was stored before it in place.
 func (c *ExecutionContextConfig) saveConfig(
 	ensureDirFunc func(string) error,
 	fileMode os.FileMode,
-) (err error) {
+) error {
 	path := c.filePath
 	if path == "" {
 		return fmt.Errorf("config file path not present")
@@ -359,20 +369,62 @@ func (c *ExecutionContextConfig) saveConfig(
 		return fmt.Errorf("could not ensure execution context directory exists: %w", err)
 	}
 
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, fileMode)
+	tmpPath, err := c.writeTempConfig(path, fileMode)
 	if err != nil {
-		return fmt.Errorf("could not create file '%s': %w", path, err)
+		return err
 	}
 
-	// NOTE: The file is truncated on open, so a close that fails to flush loses the stored configuration.
-	// That error reaches the caller rather than being reported as a successful save.
+	if err := os.Rename(tmpPath, path); err != nil {
+		return errors.Join(
+			fmt.Errorf("could not replace execution context file '%s': %w", path, err),
+			os.Remove(tmpPath),
+		)
+	}
+
+	return nil
+}
+
+// writeTempConfig encodes the configuration into a new file beside the given path and reports where that
+// file is. The new file is removed unless it holds the whole configuration, so a path is reported only
+// when the caller can put it in place of the stored one.
+//
+// NOTE: The file shares a directory with the stored one, so it sits on the same filesystem and a rename
+// onto the stored path is atomic.
+func (c *ExecutionContextConfig) writeTempConfig(
+	path string,
+	fileMode os.FileMode,
+) (tmpPath string, err error) {
+	dir := filepath.Dir(path)
+
+	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("could not create a file to replace '%s': %w", path, err)
+	}
+
+	tmpPath = f.Name()
+
+	// NOTE: This runs after the close below, so it removes a file that is closed and incomplete.
+	defer func() {
+		if err != nil {
+			err = errors.Join(err, os.Remove(tmpPath))
+			tmpPath = ""
+		}
+	}()
+
+	// NOTE: A close that fails to flush loses what was encoded, so that error reaches the caller rather
+	// than being reported as a written file.
 	defer func() {
 		err = errors.Join(err, f.Close())
 	}()
 
-	if encErr := toml.NewEncoder(f).Encode(c); encErr != nil {
-		return fmt.Errorf("could not encode execution context to file '%s': %w", path, encErr)
+	// The file is created private to this user, so the mode the caller asked for is set explicitly.
+	if chmodErr := f.Chmod(fileMode); chmodErr != nil {
+		return tmpPath, fmt.Errorf("could not set permissions on the file replacing '%s': %w", path, chmodErr)
 	}
 
-	return nil
+	if encErr := toml.NewEncoder(f).Encode(c); encErr != nil {
+		return tmpPath, fmt.Errorf("could not encode execution context to file '%s': %w", path, encErr)
+	}
+
+	return tmpPath, nil
 }
