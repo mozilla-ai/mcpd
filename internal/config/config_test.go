@@ -1533,3 +1533,90 @@ func TestServer(t *testing.T) {
 		})
 	}
 }
+
+func TestConfig_ListServers_ReturnsIndependentCopy(t *testing.T) {
+	t.Parallel()
+
+	newConfig := func() *Config {
+		return &Config{
+			Servers: []ServerEntry{
+				{
+					Name:                   "server",
+					Package:                "uvx::pkg@1.0.0",
+					Tools:                  []string{"c", "a", "b"},
+					RequiredEnvVars:        []string{"Z_VAR", "A_VAR"},
+					RequiredPositionalArgs: []string{"z", "a"},
+					RequiredValueArgs:      []string{"--z", "--a"},
+					RequiredBoolArgs:       []string{"--zb", "--ab"},
+					Volumes: VolumesEntry{
+						"workspace": {Path: "/workspace", Required: true},
+					},
+				},
+			},
+		}
+	}
+
+	t.Run("sorting returned slices does not reorder the config", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := newConfig()
+		want := newConfig().Servers
+
+		got := cfg.ListServers()
+		require.Len(t, got, 1)
+
+		slices.Sort(got[0].Tools)
+		slices.Sort(got[0].RequiredEnvVars)
+		slices.Sort(got[0].RequiredPositionalArgs)
+		slices.Sort(got[0].RequiredValueArgs)
+		slices.Sort(got[0].RequiredBoolArgs)
+
+		require.Equal(t, []string{"a", "b", "c"}, got[0].Tools)
+		require.Equal(t, []string{"A_VAR", "Z_VAR"}, got[0].RequiredEnvVars)
+		require.Equal(t, want, cfg.Servers)
+	})
+
+	t.Run("mutating returned fields does not change the config", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := newConfig()
+		want := newConfig().Servers
+
+		got := cfg.ListServers()
+		require.Len(t, got, 1)
+
+		got[0].Name = "changed"
+		got[0].Tools[0] = "changed"
+		got[0].RequiredEnvVars[0] = "changed"
+		got[0].RequiredPositionalArgs[0] = "changed"
+		got[0].RequiredValueArgs[0] = "changed"
+		got[0].RequiredBoolArgs[0] = "changed"
+		got[0].Volumes["workspace"] = VolumeEntry{Path: "/changed"}
+		got[0].Volumes["extra"] = VolumeEntry{Path: "/extra"}
+		delete(got[0].Volumes, "workspace")
+
+		require.Equal(t, want, cfg.Servers)
+	})
+
+	t.Run("nil and empty fields keep their shape", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := &Config{
+			Servers: []ServerEntry{
+				{Name: "nil-fields", Package: "uvx::pkg@1.0.0"},
+				{Name: "empty-fields", Package: "uvx::pkg@1.0.0", Tools: []string{}, Volumes: VolumesEntry{}},
+			},
+		}
+
+		require.Equal(t, cfg.Servers, cfg.ListServers())
+		require.Nil(t, cfg.ListServers()[0].Tools)
+		require.NotNil(t, cfg.ListServers()[1].Tools)
+		require.NotNil(t, cfg.ListServers()[1].Volumes)
+	})
+
+	t.Run("no servers returns nil", func(t *testing.T) {
+		t.Parallel()
+
+		require.Nil(t, (&Config{}).ListServers())
+	})
+}
