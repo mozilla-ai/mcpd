@@ -299,12 +299,19 @@ func NewExportedContext(name string, args []string, env map[string]string) Serve
 // NOTE: The operating system follows the link, so a chain of links ending at a file that is not there yet
 // has the file the last link names created. A path that is not a symlink is left alone.
 func ensureLinkedFile(path string, fileMode os.FileMode) error {
-	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+	_, err := os.Stat(path)
+	if err == nil {
+		// The path reaches a file, so there is nothing to create.
 		return nil
 	}
 
-	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("could not inspect the execution context file '%s': %w", path, err)
+	}
+
+	// The path reaches nothing, so a link stored at it names a file that is not there yet.
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
 		return nil
 	}
 
@@ -334,13 +341,17 @@ func ensureStoredTarget(path string, fileMode os.FileMode) (string, os.FileMode,
 
 	resolved, err := filepath.EvalSymlinks(path)
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", 0, fmt.Errorf("could not resolve the execution context path '%s': %w", path, err)
+		}
+
 		// Nothing is stored at the path yet, so there is no link to follow and no mode to keep.
 		return path, fileMode, nil
 	}
 
 	info, err := os.Stat(resolved)
 	if err != nil {
-		return resolved, fileMode, nil
+		return "", 0, fmt.Errorf("could not inspect the execution context file '%s': %w", resolved, err)
 	}
 
 	if held := info.Mode().Perm(); held & ^fileMode == 0 {

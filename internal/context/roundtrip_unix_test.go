@@ -10,6 +10,51 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// TestSaveConfig_ReportsAPathItCannotResolve pins that a save fails rather than replacing a symlink whose
+// file it cannot reach. Replacing the link would leave that file holding the configuration it held
+// before, with every later read taking the new location.
+func TestSaveConfig_ReportsAPathItCannotResolve(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	require.NoError(t, os.Chmod(dir, 0o700))
+
+	stored := filepath.Join(dir, "stored")
+	require.NoError(t, os.Mkdir(stored, 0o700))
+
+	target := filepath.Join(stored, "real.toml")
+	link := filepath.Join(dir, "secrets.toml")
+
+	require.NoError(t, os.WriteFile(target, []byte("[servers.github.env]\nTOKEN = \"kept\"\n"), 0o600))
+	require.NoError(t, os.Symlink(target, link))
+
+	cfg, err := (&DefaultLoader{}).Load(link)
+	require.NoError(t, err)
+
+	srv, ok := cfg.Get("github")
+	require.True(t, ok)
+
+	// A directory that cannot be searched is the cheapest way to arrange a path that cannot be resolved.
+	require.NoError(t, os.Chmod(stored, 0o000))
+	t.Cleanup(func() {
+		_ = os.Chmod(stored, 0o700)
+	})
+
+	res, err := cfg.Upsert(srv.WithEnv(map[string]string{"TOKEN": "changed"}))
+	require.Error(t, err)
+	require.Equal(t, Noop, res)
+
+	info, err := os.Lstat(link)
+	require.NoError(t, err)
+	require.NotZero(t, info.Mode()&os.ModeSymlink, "the stored path is still a symlink")
+
+	require.NoError(t, os.Chmod(stored, 0o700))
+
+	saved, err := os.ReadFile(target)
+	require.NoError(t, err)
+	require.Contains(t, string(saved), `TOKEN = "kept"`, "the stored file is as it was found")
+}
+
 // TestSaveConfig_WritesThroughASymlink pins that a stored path which is a symlink stays one and that the
 // change reaches the file it names. Replacing the link instead would leave that file holding the
 // configuration it held before, with nothing saying so and every later read taking the new location.
