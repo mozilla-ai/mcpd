@@ -293,6 +293,45 @@ func NewExportedContext(name string, args []string, env map[string]string) Serve
 	}
 }
 
+// encodeTempConfig encodes the configuration into a new file beside the given path and reports where that
+// file is. A path is reported whenever the file was created, including alongside an error, so the caller
+// can remove a file that does not hold the whole configuration.
+//
+// NOTE: The file shares a directory with the stored one, so it sits on the same filesystem and a rename
+// onto the stored path is atomic.
+func (c *ExecutionContextConfig) encodeTempConfig(
+	path string,
+	fileMode os.FileMode,
+) (tmpPath string, err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("could not create a file to replace '%s': %w", path, err)
+	}
+
+	// NOTE: A close that fails to flush loses what was encoded, so that error reaches the caller rather
+	// than being reported as a written file.
+	defer func() {
+		err = errors.Join(err, f.Close())
+	}()
+
+	// The file is created private to this user, so the mode the caller asked for is set explicitly.
+	if chmodErr := f.Chmod(fileMode); chmodErr != nil {
+		return f.Name(), fmt.Errorf("could not set permissions on the file replacing '%s': %w", path, chmodErr)
+	}
+
+	if encErr := toml.NewEncoder(f).Encode(c); encErr != nil {
+		return f.Name(), fmt.Errorf("could not encode execution context to file '%s': %w", path, encErr)
+	}
+
+	// NOTE: The contents reach the device before the caller renames the file into place. A rename can
+	// otherwise be durable while the contents are not, which loses the configuration it replaced.
+	if syncErr := f.Sync(); syncErr != nil {
+		return f.Name(), fmt.Errorf("could not flush the file replacing '%s': %w", path, syncErr)
+	}
+
+	return f.Name(), nil
+}
+
 // ensureLinkedFile creates the file a symlink names where that file is not there yet, so that resolving
 // the given path reports a file rather than failing.
 //
@@ -452,8 +491,14 @@ func (c *ExecutionContextConfig) saveConfig(
 		return err
 	}
 
-	tmpPath, err := c.writeTempConfig(target, mode)
+	tmpPath, err := c.encodeTempConfig(target, mode)
 	if err != nil {
+		// The new file holds part of the configuration, so it is removed rather than left beside the
+		// stored one.
+		if tmpPath != "" {
+			err = errors.Join(err, os.Remove(tmpPath))
+		}
+
 		return err
 	}
 
@@ -465,55 +510,4 @@ func (c *ExecutionContextConfig) saveConfig(
 	}
 
 	return nil
-}
-
-// writeTempConfig encodes the configuration into a new file beside the given path and reports where that
-// file is. The new file is removed unless it holds the whole configuration, so a path is reported only
-// when the caller can put it in place of the stored one.
-//
-// NOTE: The file shares a directory with the stored one, so it sits on the same filesystem and a rename
-// onto the stored path is atomic.
-func (c *ExecutionContextConfig) writeTempConfig(
-	path string,
-	fileMode os.FileMode,
-) (tmpPath string, err error) {
-	dir := filepath.Dir(path)
-
-	f, err := os.CreateTemp(dir, filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return "", fmt.Errorf("could not create a file to replace '%s': %w", path, err)
-	}
-
-	tmpPath = f.Name()
-
-	// NOTE: This runs after the close below, so it removes a file that is closed and incomplete.
-	defer func() {
-		if err != nil {
-			err = errors.Join(err, os.Remove(tmpPath))
-			tmpPath = ""
-		}
-	}()
-
-	// NOTE: A close that fails to flush loses what was encoded, so that error reaches the caller rather
-	// than being reported as a written file.
-	defer func() {
-		err = errors.Join(err, f.Close())
-	}()
-
-	// The file is created private to this user, so the mode the caller asked for is set explicitly.
-	if chmodErr := f.Chmod(fileMode); chmodErr != nil {
-		return tmpPath, fmt.Errorf("could not set permissions on the file replacing '%s': %w", path, chmodErr)
-	}
-
-	if encErr := toml.NewEncoder(f).Encode(c); encErr != nil {
-		return tmpPath, fmt.Errorf("could not encode execution context to file '%s': %w", path, encErr)
-	}
-
-	// NOTE: The contents reach the device before the caller renames the file into place. A rename can
-	// otherwise be durable while the contents are not, which loses the configuration it replaced.
-	if syncErr := f.Sync(); syncErr != nil {
-		return tmpPath, fmt.Errorf("could not flush the file replacing '%s': %w", path, syncErr)
-	}
-
-	return tmpPath, nil
 }

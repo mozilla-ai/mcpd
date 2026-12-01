@@ -86,6 +86,37 @@ func TestSaveConfig_KeepsAModeTheOperatorTightened(t *testing.T) {
 	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the mode the stored file held is kept")
 }
 
+// TestSaveConfig_LeavesNoTemporaryFileBehind pins that a save does not leave the file it encoded beside
+// the stored one. That file holds every configured server's values, so a copy of it left in the directory
+// holds them too.
+func TestSaveConfig_LeavesNoTemporaryFileBehind(t *testing.T) {
+	t.Parallel()
+
+	path := writeContextFile(t, `[servers.github.env]
+TOKEN = "kept"
+`)
+
+	cfg, err := (&DefaultLoader{}).Load(path)
+	require.NoError(t, err)
+
+	srv, ok := cfg.Get("github")
+	require.True(t, ok)
+
+	res, err := cfg.Upsert(srv.WithEnv(map[string]string{"TOKEN": "changed"}))
+	require.NoError(t, err)
+	require.Equal(t, Updated, res)
+
+	entries, err := os.ReadDir(filepath.Dir(path))
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(entries))
+	for _, entry := range entries {
+		names = append(names, entry.Name())
+	}
+
+	require.Equal(t, []string{filepath.Base(path)}, names, "the stored file is the only one left")
+}
+
 // TestSaveConfig_ReplacesTheFileRatherThanRewritingIt pins that a save puts a new file in place of the
 // stored one. A file rewritten where it stands is empty from the moment it is opened, so a write that
 // fails part way through loses the configuration it was replacing.
