@@ -109,12 +109,12 @@ func (a *GRPCAdapter) HandleRequest(ctx context.Context, req *HTTPRequest) (*HTT
 		Body:       grpcResp.Body,
 	}
 
-	if grpcResp.ModifiedRequest != nil {
+	if mod := modifiedRequest(grpcResp); mod != nil {
 		resp.ModifiedRequest = &HTTPRequest{
-			Method:  grpcResp.ModifiedRequest.Method,
-			Path:    grpcResp.ModifiedRequest.Path,
-			Headers: changedHeaders(grpcReq.Headers, grpcResp.ModifiedRequest.Headers),
-			Body:    grpcResp.ModifiedRequest.Body,
+			Method:  mod.Method,
+			Path:    mod.Path,
+			Headers: changedHeaders(grpcReq.Headers, mod.Headers),
+			Body:    mod.Body,
 		}
 	}
 
@@ -154,12 +154,12 @@ func (a *GRPCAdapter) HandleResponse(ctx context.Context, resp *HTTPResponse) (*
 		Body:       grpcResult.Body,
 	}
 
-	if grpcResult.ModifiedRequest != nil {
+	if mod := modifiedRequest(grpcResult); mod != nil {
 		result.ModifiedRequest = &HTTPRequest{
-			Method:  grpcResult.ModifiedRequest.Method,
-			Path:    grpcResult.ModifiedRequest.Path,
-			Headers: expandHeaders(grpcResult.ModifiedRequest.Headers),
-			Body:    grpcResult.ModifiedRequest.Body,
+			Method:  mod.Method,
+			Path:    mod.Path,
+			Headers: expandHeaders(mod.Headers),
+			Body:    mod.Body,
 		}
 	}
 
@@ -232,4 +232,15 @@ func changedHeaders(sent map[string]string, out map[string]string) http.Header {
 	}
 
 	return changed
+}
+
+// modifiedRequest returns the request a plugin asks the host to send in place of the one it received,
+// or nil where the plugin asks for no change.
+//
+// NOTE: The plugin contract deprecates this field in favor of a change that carries only the parts a
+// host can apply. The host reads it so a plugin built against the older contract keeps working.
+//
+//nolint:staticcheck // SA1019: read deliberately, for plugins built against the older contract.
+func modifiedRequest(resp *pluginv1.HTTPResponse) *pluginv1.HTTPRequest {
+	return resp.ModifiedRequest
 }

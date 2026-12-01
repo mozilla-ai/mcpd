@@ -123,6 +123,7 @@ func (s *stubPluginClient) HandleRequest(
 	for name, value := range s.extraRequestHeaders {
 		mod.Headers[name] = value
 	}
+	//nolint:staticcheck // SA1019: the stub stands for a plugin built against the older contract.
 	out.ModifiedRequest = mod
 
 	return out, nil
