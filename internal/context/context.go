@@ -311,7 +311,16 @@ func ensureLinkedFile(path string, fileMode os.FileMode) error {
 
 	// The path reaches nothing, so a link stored at it names a file that is not there yet.
 	info, err := os.Lstat(path)
-	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("could not inspect the execution context path '%s': %w", path, err)
+		}
+
+		// Nothing is stored at the path, so the save creates the file itself.
+		return nil
+	}
+
+	if info.Mode()&os.ModeSymlink == 0 {
 		return nil
 	}
 
