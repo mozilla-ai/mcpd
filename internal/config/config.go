@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
@@ -77,7 +78,11 @@ func (c *Config) AddServer(entry ServerEntry) error {
 	key := domain.ServerName(entry.Name).Key()
 	for _, srv := range c.Servers {
 		if domain.ServerName(srv.Name).Key() == key {
-			return fmt.Errorf("duplicate server name '%s': already declared as '%s'", entry.Name, srv.Name)
+			return fmt.Errorf(
+				"duplicate server name %s: already declared as %s",
+				quoted(entry.Name),
+				quoted(srv.Name),
+			)
 		}
 	}
 
@@ -291,7 +296,7 @@ func serverIndex(servers []ServerEntry, name string) (int, error) {
 
 	switch len(matches) {
 	case 0:
-		return 0, fmt.Errorf("server '%s' not found in configuration", name)
+		return 0, fmt.Errorf("server %s not found in configuration", quoted(name))
 	case 1:
 		return matches[0], nil
 	}
@@ -311,14 +316,27 @@ func serverIndex(servers []ServerEntry, name string) (int, error) {
 	// NOTE: Each candidate is quoted, or a name keeping surrounding whitespace reads the same as its
 	// trimmed sibling and cannot be told apart in the message.
 	for i, n := range names {
-		names[i] = "'" + n + "'"
+		names[i] = quoted(n)
 	}
 
 	return 0, fmt.Errorf(
-		"server '%s' matches more than one entry: %s, so name one of them exactly",
-		name,
+		"server %s matches more than one entry: %s, so name one of them exactly",
+		quoted(name),
 		strings.Join(names, ", "),
 	)
+}
+
+// quoted renders a configuration value for a message, wrapped in the single quotes the messages in this
+// package use, with every character escaped that would end the line it is written on, overwrite that
+// line, or read as the quoting itself. It owns the quotes as well as the escaping, so the two cannot
+// disagree about which delimiter is in play.
+func quoted(value string) string {
+	// strconv.Quote escapes a backslash the value holds before anything else, so the escaped quote added
+	// below cannot be read as a backslash followed by a quote. Its own double quotes are dropped.
+	escaped := strconv.Quote(value)
+	escaped = escaped[1 : len(escaped)-1]
+
+	return "'" + strings.ReplaceAll(escaped, "'", `\'`) + "'"
 }
 
 // keyFor generates a temporary version of the ServerEntry to be used as a composite key.
@@ -416,7 +434,7 @@ func (c *Config) validateFields() error {
 
 		// One name held twice leaves every lookup reaching the first entry only.
 		if _, exists := seen[entry.Name]; exists {
-			return fmt.Errorf("duplicate server name '%s'", entry.Name)
+			return fmt.Errorf("duplicate server name %s", quoted(entry.Name))
 		}
 
 		seen[entry.Name] = struct{}{}
@@ -432,7 +450,7 @@ func (c *Config) validateDistinct() error {
 	for _, entry := range c.Servers {
 		k := keyFor(entry)
 		if _, exists := seen[k]; exists {
-			return fmt.Errorf("duplicate server entry: name: '%s' package: '%s'", k.Name, k.Package)
+			return fmt.Errorf("duplicate server entry: name: %s package: %s", quoted(k.Name), quoted(k.Package))
 		}
 		seen[k] = struct{}{}
 	}
