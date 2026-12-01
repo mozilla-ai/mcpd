@@ -206,6 +206,57 @@ func TestRemoveServer_ErrorsIfEmptyName(t *testing.T) {
 	require.Contains(t, err.Error(), "server name cannot be empty")
 }
 
+func TestQuoted(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		value    string
+		expected string
+	}{
+		{
+			name:     "a plain name is quoted and otherwise unchanged",
+			value:    "github",
+			expected: `'github'`,
+		},
+		{
+			name:     "an empty value is quoted",
+			value:    "",
+			expected: `''`,
+		},
+		{
+			name:     "a newline cannot end the line",
+			value:    "foo\nbar",
+			expected: `'foo\nbar'`,
+		},
+		{
+			name:     "a carriage return cannot overwrite the line",
+			value:    "foo\rbar",
+			expected: `'foo\rbar'`,
+		},
+		{
+			name:     "a quote cannot read as the quoting",
+			value:    "foo'bar",
+			expected: `'foo\'bar'`,
+		},
+		{
+			// NOTE: A backslash is escaped before the quote is, so this reads back as a backslash followed
+			// by a quote rather than as an escaped quote, and differs from the case above.
+			name:     "a backslash before a quote stays distinct from an escaped quote",
+			value:    `foo\'bar`,
+			expected: `'foo\\\'bar'`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tc.expected, quoted(tc.value))
+		})
+	}
+}
+
 func TestStripVersion(t *testing.T) {
 	t.Parallel()
 
@@ -1126,6 +1177,51 @@ func TestSaveConfig_RefusesAConfigItCannotLoad(t *testing.T) {
 	require.NoFileExists(t, path, "an invalid config must not reach disk")
 }
 
+// TestAddServer_EscapesAControlCharacterInTheNamesItReports pins that the duplicate error renders a name
+// holding a control character as text. The message exists to tell two near-identical names apart, and a
+// raw control character ends or overwrites the line it is written on.
+func TestAddServer_EscapesAControlCharacterInTheNamesItReports(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		Servers: []ServerEntry{
+			{
+				Name:    "github\n",
+				Package: "uvx::a@1.0.0",
+			},
+		},
+	}
+
+	err := cfg.AddServer(ServerEntry{
+		Name:    "github\r",
+		Package: "uvx::b@1.0.0",
+	})
+
+	require.EqualError(t, err, `duplicate server name 'github\r': already declared as 'github\n'`)
+}
+
+// TestAddServer_EscapesAQuoteInTheNamesItReports pins that a name holding the quote the message itself
+// uses cannot read as two names, because the reader would be unable to name either of them exactly.
+func TestAddServer_EscapesAQuoteInTheNamesItReports(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		Servers: []ServerEntry{
+			{
+				Name:    "foo', 'bar",
+				Package: "uvx::a@1.0.0",
+			},
+		},
+	}
+
+	err := cfg.AddServer(ServerEntry{
+		Name:    "FOO', 'BAR",
+		Package: "uvx::b@1.0.0",
+	})
+
+	require.EqualError(t, err, `duplicate server name 'FOO\', \'BAR': already declared as 'foo\', \'bar'`)
+}
+
 // TestAddServer_RefusesANameDifferingOnlyByCase pins that a configuration cannot gain two servers that
 // resolve to one server at runtime. Lookups match a name without regard to case, so such a pair collapses
 // onto one entry, leaving one server unreachable and its process unmanaged.
@@ -1223,6 +1319,28 @@ package = "uvx::other@1.0.0"
 
 	require.NoError(t, cfg.RemoveServer("GitHub"))
 	require.Len(t, cfg.ListServers(), 1)
+}
+
+// TestLoad_EscapesAControlCharacterInTheNameItReports pins that the duplicate error names the offending
+// entry as text, because a raw control character ends or overwrites the line the message is written on.
+func TestLoad_EscapesAControlCharacterInTheNameItReports(t *testing.T) {
+	t.Parallel()
+
+	tempFile := filepath.Join(t.TempDir(), ".mcpd.toml")
+	content := `
+[[servers]]
+  name = "github\n"
+  package = "uvx::official-github@1.0.0"
+
+[[servers]]
+  name = "github\n"
+  package = "uvx::other-github@9.9.9"
+`
+	require.NoError(t, os.WriteFile(tempFile, []byte(content), 0o600))
+
+	_, err := (&DefaultLoader{}).Load(tempFile)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `duplicate server name 'github\n'`)
 }
 
 // TestLoad_RefusesOneServerNameHeldTwice pins that a configuration holding one server name twice is
@@ -1455,6 +1573,22 @@ func TestServer(t *testing.T) {
 			Name:    "time",
 			Package: "uvx::e@1.0.0",
 		},
+		{
+			Name:    "ctrl\n",
+			Package: "uvx::f@1.0.0",
+		},
+		{
+			Name:    "ctrl\r",
+			Package: "uvx::g@1.0.0",
+		},
+		{
+			Name:    "quote', 'forged",
+			Package: "uvx::h@1.0.0",
+		},
+		{
+			Name:    "QUOTE', 'FORGED",
+			Package: "uvx::i@1.0.0",
+		},
 	}
 
 	tests := []struct {
@@ -1501,7 +1635,27 @@ func TestServer(t *testing.T) {
 		{
 			name:          "a name two entries hold under one key is refused",
 			supplied:      "GITHUB",
-			expectedError: "server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly",
+			expectedError: "server 'GITHUB' matches more than one entry: 'GitHub', 'github', so name one of them exactly",
+		},
+		{
+			// NOTE: The candidates are quoted, or the entry keeping whitespace reads the same as its sibling.
+			name:          "a candidate keeping whitespace is reported as the entry holds it",
+			supplied:      "PADDED",
+			expectedError: "server 'PADDED' matches more than one entry: ' padded', 'padded', so name one of them exactly",
+		},
+		{
+			// NOTE: A control character is escaped, or it breaks the line the message is written on and
+			// the candidates cannot be read.
+			name:          "a candidate holding a control character is reported escaped",
+			supplied:      "ctrl",
+			expectedError: `server 'ctrl' matches more than one entry: 'ctrl\n', 'ctrl\r', so name one of them exactly`,
+		},
+		{
+			// NOTE: The quote a name holds is escaped, or two entries read as four candidates and none of
+			// the four can be named exactly.
+			name:          "a candidate holding a quote cannot read as two candidates",
+			supplied:      "Quote', 'Forged",
+			expectedError: `server 'Quote\', \'Forged' matches more than one entry: 'QUOTE\', \'FORGED', 'quote\', \'forged', so name one of them exactly`,
 		},
 		{
 			name:          "a name no entry holds is reported",

@@ -564,7 +564,7 @@ func TestListCmd_RefusesANameTwoEntriesHold(t *testing.T) {
 
 	err = listCmd.Execute()
 	require.EqualError(t, err,
-		"server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly")
+		"server 'GITHUB' matches more than one entry: 'GitHub', 'github', so name one of them exactly")
 }
 
 // TestListCmd_SelectsAStoredNameKeepingWhitespace pins that a stored name carrying surrounding whitespace

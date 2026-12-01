@@ -56,8 +56,9 @@ func NewClearCmd(baseCmd *cmd.BaseCmd, opt ...cmdopts.CmdOption) (*cobra.Command
 
 // run executes the clear command, removing all volume mappings from the server config.
 func (c *clearCmd) run(cobraCmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return fmt.Errorf("server-name is required")
 	}
 
@@ -80,12 +81,12 @@ func (c *clearCmd) run(cobraCmd *cobra.Command, args []string) error {
 
 	res, err := cfg.Upsert(server)
 	if err != nil {
-		return fmt.Errorf("error clearing volumes for server '%s': %w", serverName, err)
+		return fmt.Errorf("error clearing volumes for server '%s': %w", server.Name, err)
 	}
 
 	if _, err := fmt.Fprintf(
 		cobraCmd.OutOrStdout(),
-		"✓ Volumes cleared for server '%s' (operation: %s)\n", serverName, string(res),
+		"✓ Volumes cleared for server '%s' (operation: %s)\n", server.Name, string(res),
 	); err != nil {
 		return fmt.Errorf("failed to write output: %w", err)
 	}
