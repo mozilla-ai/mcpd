@@ -334,11 +334,14 @@ func (d *Daemon) startMCPServer(ctx context.Context, server runtime.Server) erro
 
 	logger.Info("Started")
 
-	// A server which fails to start is never registered, so nothing else can close it.
+	// A server that does not finish initializing is never added to the client manager,
+	// so nothing else will close its client.
 	registered := false
 	defer func() {
 		if !registered {
-			d.closeClientWithTimeout(server.Name(), stdioClient, d.clientShutdownTimeout)
+			if !d.closeClientWithTimeout(server.Name(), stdioClient, d.clientShutdownTimeout) {
+				logger.Warn("Timed out closing client after a failed start - process may be leaked")
+			}
 		}
 	}()
 
@@ -361,15 +364,16 @@ func (d *Daemon) startMCPServer(ctx context.Context, server runtime.Server) erro
 					// Context canceled — probably shutting down, don't log the I/O error
 					return
 				}
-				if err != nil && err != io.EOF {
+				if err != nil && !errors.Is(err, io.EOF) {
 					logger.Error("Error reading stderr", "error", err)
 					return
 				}
 
 				parseAndLogMCPMessage(logger, line)
 
-				// The stream has ended, nothing more will arrive.
-				if err == io.EOF {
+				// NOTE: The reader returns EOF without blocking once the stream is done, so the loop would spin.
+				// The line is parsed first so that a final line with no trailing newline is still logged.
+				if err != nil {
 					return
 				}
 			}
