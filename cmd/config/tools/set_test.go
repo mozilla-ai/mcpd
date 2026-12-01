@@ -798,6 +798,6 @@ func TestSetCmd_RefusesANameTwoEntriesHold(t *testing.T) {
 
 	err = setCmd.RunE(setCmd, []string{"GITHUB"})
 	require.EqualError(t, err,
-		"server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly")
+		"server 'GITHUB' matches more than one entry: 'GitHub', 'github', so name one of them exactly")
 	require.Equal(t, config.ServerEntry{}, cfg.serverUpdated)
 }

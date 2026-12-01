@@ -246,7 +246,7 @@ func TestRemoveCmd_RefusesANameTwoEntriesHold(t *testing.T) {
 
 	err = removeCmd.RunE(removeCmd, []string{"GITHUB", "shared"})
 	require.EqualError(t, err,
-		"server 'GITHUB' matches more than one entry: GitHub, github, so name one of them exactly")
+		"server 'GITHUB' matches more than one entry: 'GitHub', 'github', so name one of them exactly")
 	require.Equal(t, []string{"shared", "keptA"}, cfg.servers[0].Tools)
 	require.Equal(t, []string{"shared", "keptB"}, cfg.servers[1].Tools)
 }

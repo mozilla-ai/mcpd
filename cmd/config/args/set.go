@@ -61,8 +61,9 @@ non-conflicting flags are preserved).`,
 }
 
 func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return fmt.Errorf("server-name is required")
 	}
 
@@ -74,7 +75,8 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 
 	server, exists := cfg.Get(serverName)
 	if !exists {
-		server.Name = serverName
+		// NOTE: A new entry is stored under the trimmed name, so it is named that way here to report it.
+		server.Name = strings.TrimSpace(serverName)
 	}
 
 	newArgs := normalizedArgs
@@ -89,7 +91,7 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 
 	res, err := cfg.Upsert(server)
 	if err != nil {
-		return fmt.Errorf("error setting arguments for server '%s': %w", serverName, err)
+		return fmt.Errorf("error setting arguments for server '%s': %w", server.Name, err)
 	}
 
 	operation := "replaced"
@@ -101,7 +103,7 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 		cmd.OutOrStdout(),
 		"✓ Startup arguments %s for server '%s' (operation: %s): %v\n",
 		operation,
-		serverName,
+		server.Name,
 		string(res),
 		normalizedArgs,
 	); err != nil {

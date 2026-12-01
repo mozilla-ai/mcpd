@@ -46,8 +46,9 @@ func NewListCmd(baseCmd *cmd.BaseCmd, opt ...cmdopts.CmdOption) (*cobra.Command,
 
 // run executes the list command, displaying volume mappings for the given server.
 func (c *listCmd) run(cobraCmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return fmt.Errorf("server-name is required")
 	}
 
@@ -63,7 +64,7 @@ func (c *listCmd) run(cobraCmd *cobra.Command, args []string) error {
 
 	out := cobraCmd.OutOrStdout()
 
-	if _, err := fmt.Fprintf(out, "Volumes for '%s':\n", serverName); err != nil {
+	if _, err := fmt.Fprintf(out, "Volumes for '%s':\n", server.Name); err != nil {
 		return fmt.Errorf("failed to write output: %w", err)
 	}
 
