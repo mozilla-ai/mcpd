@@ -496,3 +496,30 @@ func TestMiddleware_PreservesAHeaderWrittenWithANonCanonicalName(t *testing.T) {
 	require.Equal(t, http.Header{"x-multi": {"a", "b"}}, seen)
 	require.Empty(t, buf.String())
 }
+
+// TestMiddleware_AStatedChangeClearsTheRequestBody pins that a cleared body reaches the handler. A
+// plugin can now state an empty body, where the whole modified request it used to return could not,
+// so the handover to the handler must carry the emptiness rather than read it as no change.
+func TestMiddleware_AStatedChangeClearsTheRequestBody(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	content := &testContentPlugin{requestChange: &Change{Body: []byte{}}}
+	p := newTestLoggingPipeline(t, &buf, config.CategoryContent, content)
+
+	var seenBody string
+	nextHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, readErr := io.ReadAll(r.Body)
+		require.NoError(t, readErr)
+		seenBody = string(body)
+
+		w.WriteHeader(http.StatusOK)
+	})
+
+	req := httptest.NewRequest(http.MethodPost, "/original", strings.NewReader(`{"original":true}`))
+	p.Middleware()(nextHandler).ServeHTTP(httptest.NewRecorder(), req)
+
+	require.Empty(t, seenBody, "the handler must receive the cleared body")
+	require.Empty(t, buf.String())
+}

@@ -41,6 +41,10 @@ type stubPluginClient struct {
 	// stopWithHeaderValues is returned as a stopping plugin's own response headers when it is not
 	// nil, in both wire fields, as a plugin built against the current contract sets them.
 	stopWithHeaderValues map[string][]string
+
+	// requestChange is returned as the change the plugin states for the request flow when it is not
+	// nil, as a plugin built against the current contract states one.
+	requestChange *pluginv1.RequestChange
 }
 
 // stopResponse returns the response a stopping plugin authors, with its headers in both wire fields
@@ -143,7 +147,7 @@ func (s *stubPluginClient) HandleRequest(
 		return s.stopResponse(), nil
 	}
 
-	out := &pluginv1.HTTPResponse{Continue: true}
+	out := &pluginv1.HTTPResponse{Continue: true, RequestChange: s.requestChange}
 	if !s.echoRequestHeaders && s.extraRequestHeaders == nil && s.rewriteRequestBody == "" {
 		return out, nil
 	}
@@ -182,7 +186,7 @@ func (s *stubPluginClient) HandleResponse(
 		return s.stopResponse(), nil
 	}
 
-	out := &pluginv1.HTTPResponse{Continue: true}
+	out := &pluginv1.HTTPResponse{Continue: true, RequestChange: s.requestChange}
 	if !s.echoResponseHeaders && s.extraResponseHeaders == nil {
 		return out, nil
 	}
@@ -405,4 +409,91 @@ func TestGRPCAdapter_HandleRequest_CanonicalizesAHeaderNameOnTheWire(t *testing.
 	require.Equal(t, "a", client.sentRequest.Headers["X-Multi"])
 	require.Equal(t, []string{"a", "b"}, client.sentRequest.HeaderValues["X-Multi"].GetValues())
 	require.Empty(t, resp.ModifiedRequest.Headers)
+}
+
+// TestGRPCAdapter_HandleRequest_ReadsAStatedChange pins that a change a plugin states on the request
+// flow reaches mcpd, which is how a plugin built against the current contract asks for an edit.
+func TestGRPCAdapter_HandleRequest_ReadsAStatedChange(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{requestChange: &pluginv1.RequestChange{
+		SetHeaders:    map[string]*pluginv1.HeaderValues{"X-Added": {Values: []string{"yes", "also"}}},
+		RemoveHeaders: []string{"Authorization"},
+		Body:          []byte(`{"stated":true}`),
+	}}
+	adapter := newTestAdapter(t, client)
+
+	resp, err := adapter.HandleRequest(context.Background(), &HTTPRequest{
+		Method: http.MethodPost,
+		Path:   "/original",
+	})
+	require.NoError(t, err)
+
+	require.NotNil(t, resp.Change)
+	require.Equal(t, []string{"yes", "also"}, resp.Change.SetHeaders.Values("X-Added"))
+	require.Equal(t, []string{"Authorization"}, resp.Change.RemoveHeaders)
+
+	body, ok := resp.Change.ReplacementBody()
+	require.True(t, ok)
+	require.Equal(t, []byte(`{"stated":true}`), body)
+}
+
+// TestGRPCAdapter_HandleRequest_AnEmptyStatedBodyClearsTheBody pins that a plugin can ask for an empty
+// body, which the whole modified request it used to return could not express.
+func TestGRPCAdapter_HandleRequest_AnEmptyStatedBodyClearsTheBody(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{requestChange: &pluginv1.RequestChange{Body: []byte{}}}
+	adapter := newTestAdapter(t, client)
+
+	resp, err := adapter.HandleRequest(context.Background(), &HTTPRequest{
+		Method: http.MethodPost,
+		Path:   "/original",
+		Body:   []byte("original"),
+	})
+	require.NoError(t, err)
+
+	body, ok := resp.Change.ReplacementBody()
+	require.True(t, ok, "an empty body is a request to clear the body")
+	require.Empty(t, body)
+}
+
+// TestGRPCAdapter_HandleRequest_AStatedChangeReplacesTheLegacyField pins the contract's precedence
+// rule, so a plugin that sets both for hosts on either side of the change is applied once.
+func TestGRPCAdapter_HandleRequest_AStatedChangeReplacesTheLegacyField(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{
+		requestChange:      &pluginv1.RequestChange{Body: []byte(`{"stated":true}`)},
+		rewriteRequestBody: `{"legacy":true}`,
+	}
+	adapter := newTestAdapter(t, client)
+
+	resp, err := adapter.HandleRequest(context.Background(), &HTTPRequest{
+		Method: http.MethodPost,
+		Path:   "/original",
+	})
+	require.NoError(t, err)
+
+	require.Nil(t, resp.ModifiedRequest, "a stated change replaces the legacy field in full")
+
+	body, _ := resp.Change.ReplacementBody()
+	require.Equal(t, []byte(`{"stated":true}`), body)
+}
+
+// TestGRPCAdapter_HandleResponse_DiscardsARequestChange pins the contract's flow rule: a change for
+// the request flow means nothing on the response flow.
+func TestGRPCAdapter_HandleResponse_DiscardsARequestChange(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{requestChange: &pluginv1.RequestChange{Body: []byte(`{"stated":true}`)}}
+	adapter := newTestAdapter(t, client)
+
+	result, err := adapter.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+	})
+	require.NoError(t, err)
+
+	require.Nil(t, result.Change)
 }

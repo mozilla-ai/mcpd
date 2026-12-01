@@ -58,6 +58,10 @@ type testContentPlugin struct {
 
 	// rewriteResponseStatus is returned as the modified response status when it is not zero.
 	rewriteResponseStatus int32
+
+	// requestChange is stated as the plugin's change on the request flow when it is not nil, as a
+	// plugin built against the current contract states one.
+	requestChange *Change
 }
 
 // testTrackingPlugin is a mock that calls callbacks to track execution.
@@ -113,7 +117,7 @@ func (c *testContentPlugin) HandleRequest(ctx context.Context, req *HTTPRequest)
 	c.seenRequestBodies = append(c.seenRequestBodies, string(req.Body))
 	c.seenRequestPaths = append(c.seenRequestPaths, req.Path)
 
-	resp := &HTTPResponse{Continue: true}
+	resp := &HTTPResponse{Continue: true, Change: c.requestChange}
 	if c.rewriteMethod == "" && c.rewritePath == "" && c.rewriteRequestBody == "" &&
 		c.rewriteRequestHeaders == nil {
 		return resp, nil
@@ -1415,4 +1419,99 @@ func TestPipeline_LogsAStoppingPluginsReservedHeaderNameNotValue(t *testing.T) {
 	require.Contains(t, logged, "gatekeeper")
 	require.Contains(t, logged, "Proxy-Authenticate")
 	require.NotContains(t, logged, "super-secret-value")
+}
+
+// TestPipeline_HandleRequest_AppliesAStatedChange pins that a change a plugin states is applied to the
+// request the handler receives, which is how a plugin built against the current contract edits.
+func TestPipeline_HandleRequest_AppliesAStatedChange(t *testing.T) {
+	t.Parallel()
+
+	content := &testContentPlugin{requestChange: &Change{
+		SetHeaders: http.Header{"X-Added": {"yes", "also"}},
+		Body:       []byte(`{"stated":true}`),
+	}}
+	p := newTestContentPipeline(t, content)
+
+	resp, err := p.HandleRequest(context.Background(), &HTTPRequest{
+		Method:  http.MethodPost,
+		Path:    "/servers",
+		Headers: http.Header{"X-Kept": {"same"}},
+		Body:    []byte("original"),
+	})
+	require.NoError(t, err)
+
+	require.NotNil(t, resp.ModifiedRequest)
+	require.Equal(t, []byte(`{"stated":true}`), resp.ModifiedRequest.Body)
+	require.Equal(t, []string{"yes", "also"}, resp.ModifiedRequest.Headers.Values("X-Added"))
+	require.Equal(t, "same", resp.ModifiedRequest.Headers.Get("X-Kept"))
+}
+
+// TestPipeline_HandleRequest_AStatedChangeClearsTheBody pins that a plugin can empty a request body,
+// which the whole modified request it used to return could not express.
+func TestPipeline_HandleRequest_AStatedChangeClearsTheBody(t *testing.T) {
+	t.Parallel()
+
+	content := &testContentPlugin{requestChange: &Change{Body: []byte{}}}
+	p := newTestContentPipeline(t, content)
+
+	resp, err := p.HandleRequest(context.Background(), &HTTPRequest{
+		Method: http.MethodPost,
+		Path:   "/servers",
+		Body:   []byte("original"),
+	})
+	require.NoError(t, err)
+
+	require.NotNil(t, resp.ModifiedRequest)
+	require.Empty(t, resp.ModifiedRequest.Body)
+}
+
+// TestPipeline_HandleRequest_LogsADeclinedHeaderRemoval pins that mcpd tells a plugin author it does
+// not remove a header, rather than accepting the change and dropping it.
+func TestPipeline_HandleRequest_LogsADeclinedHeaderRemoval(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	content := &testContentPlugin{requestChange: &Change{RemoveHeaders: []string{"authorization"}}}
+	p := newTestLoggingPipeline(t, &buf, config.CategoryContent, content)
+
+	resp, err := p.HandleRequest(context.Background(), &HTTPRequest{
+		Method:  http.MethodGet,
+		Path:    "/servers",
+		Headers: http.Header{"Authorization": {"Bearer secret-value"}},
+	})
+	require.NoError(t, err)
+
+	logged := buf.String()
+	require.Contains(t, logged, "ignoring request headers a plugin asked to remove")
+	require.Contains(t, logged, "Authorization")
+	require.NotContains(t, logged, "secret-value")
+
+	require.Nil(t, resp.ModifiedRequest, "a removal mcpd declines is not a modification")
+}
+
+// TestPipeline_HandleRequest_SkipsAReservedHeaderInAStatedChange pins that the reserved set holds for
+// a stated change, not only for a whole modified request.
+func TestPipeline_HandleRequest_SkipsAReservedHeaderInAStatedChange(t *testing.T) {
+	t.Parallel()
+
+	var buf bytes.Buffer
+
+	content := &testContentPlugin{requestChange: &Change{
+		SetHeaders: http.Header{"Proxy-Authorization": {"Bearer super-secret-value"}},
+	}}
+	p := newTestLoggingPipeline(t, &buf, config.CategoryContent, content)
+
+	resp, err := p.HandleRequest(context.Background(), &HTTPRequest{
+		Method: http.MethodGet,
+		Path:   "/servers",
+	})
+	require.NoError(t, err)
+
+	logged := buf.String()
+	require.Contains(t, logged, "ignoring reserved request headers set by plugin")
+	require.Contains(t, logged, "Proxy-Authorization")
+	require.NotContains(t, logged, "super-secret-value")
+
+	require.Empty(t, resp.ModifiedRequest.Headers.Get("Proxy-Authorization"))
 }

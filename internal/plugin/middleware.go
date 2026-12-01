@@ -100,8 +100,10 @@ func (p *pipeline) Middleware() func(http.Handler) http.Handler {
 // access have already passed on the request the client sent.
 // Headers are merged over the request, so a plugin replaces only the headers it sets and cannot delete one.
 // A reserved header is skipped.
-// An empty body leaves the request body unchanged, because proto3 omits an empty bytes field from the
-// wire, so a plugin that sent one would be indistinguishable from a plugin that sent none.
+// The body in mod is the body to send, an empty one included, because the pipeline builds mod from the
+// request it received and replaces the body only where a plugin asked it to.
+//
+// NOTE: A test of the body's length in place of the nil check would read a cleared body as no change.
 func applyModifiedRequest(r *http.Request, mod *HTTPRequest) *http.Request {
 	if mod == nil {
 		return r
@@ -117,7 +119,7 @@ func applyModifiedRequest(r *http.Request, mod *HTTPRequest) *http.Request {
 		out.Header[name] = slices.Clone(values)
 	}
 
-	if len(mod.Body) != 0 {
+	if mod.Body != nil {
 		out.Body = io.NopCloser(bytes.NewReader(mod.Body))
 		out.ContentLength = int64(len(mod.Body))
 		out.Header.Del("Content-Length")

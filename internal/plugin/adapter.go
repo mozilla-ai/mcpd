@@ -110,6 +110,12 @@ func (a *GRPCAdapter) HandleRequest(ctx context.Context, req *HTTPRequest) (*HTT
 		Body:       grpcResp.Body,
 	}
 
+	if c := grpcResp.GetRequestChange(); c != nil {
+		resp.Change = requestChange(c)
+
+		return resp, nil
+	}
+
 	if mod := modifiedRequest(grpcResp); mod != nil {
 		sent := expandHeaders(grpcReq.Headers, grpcReq.HeaderValues)
 
@@ -269,6 +275,15 @@ func changedHeaders(sent http.Header, out http.Header) http.Header {
 	}
 
 	return changed
+}
+
+// requestChange returns the change a plugin stated for the request flow, as mcpd's own type.
+func requestChange(c *pluginv1.RequestChange) *Change {
+	return &Change{
+		Body:          c.GetBody(),
+		RemoveHeaders: c.GetRemoveHeaders(),
+		SetHeaders:    expandHeaders(nil, c.GetSetHeaders()),
+	}
 }
 
 // modifiedRequest returns the request a plugin asks the host to send in place of the one it received,
