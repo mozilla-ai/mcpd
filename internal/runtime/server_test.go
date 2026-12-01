@@ -1512,14 +1512,17 @@ func TestServer_Equal(t *testing.T) {
 			expected: false,
 		},
 		{
-			name:    "different execution context - name",
+			// The execution context name is the key that holds the entry rather than part of the stored
+			// form, and a stored key is matched without regard to case, so a different spelling of it
+			// selects the same entry and changes nothing about how the server runs.
+			name:    "execution context name spelled differently",
 			server1: baseServer(),
 			server2: func() *Server {
 				srv := baseServer()
-				srv.ServerExecutionContext.Name = "different-name"
+				srv.ServerExecutionContext.Name = "TEST-SERVER"
 				return srv
 			}(),
-			expected: false,
+			expected: true,
 		},
 	}
 

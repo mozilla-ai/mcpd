@@ -210,11 +210,10 @@ func (s ServerExecutionContext) Env() map[string]string {
 
 // Equals reports whether this ServerExecutionContext holds the same stored form as another.
 // The resolved form follows from the stored form, so it carries no further difference.
+//
+// NOTE: The name is the key that holds the entry rather than part of the stored form, so it is not
+// compared. A caller that needs to tell two servers apart must compare their identity itself.
 func (s ServerExecutionContext) Equals(b ServerExecutionContext) bool {
-	if s.Name != b.Name {
-		return false
-	}
-
 	if !slices.Equal(s.RawArgs, b.RawArgs) {
 		return false
 	}
