@@ -82,7 +82,7 @@ func (c *ClearCmd) run(cmd *cobra.Command, args []string) error {
 	case context.Noop:
 		msg = fmt.Sprintf("No changes — no environment variables set for server '%s'", s.Name)
 	default:
-		msg = fmt.Sprintf("✓ Environment variables cleared for server '%s' (operation: %s)", s.Name, string(res))
+		msg = fmt.Sprintf("✓ Environment variables cleared for server '%s' (operation: %s)", s.Name, res)
 	}
 
 	if _, err := fmt.Fprintln(cmd.OutOrStdout(), msg); err != nil {

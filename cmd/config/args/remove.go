@@ -77,8 +77,8 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server '%s' not found in configuration", serverName)
 	}
 
-	toRemove := slices.Collect(maps.Keys(argMap))
-	filtered := config.RemoveMatchingFlags(serverCtx.RawArgs, toRemove)
+	sorted := slices.Sorted(maps.Keys(argMap))
+	filtered := config.RemoveMatchingFlags(serverCtx.RawArgs, sorted)
 
 	// Update the args, and the server.
 	serverCtx = serverCtx.WithArgs(filtered)
@@ -87,8 +87,6 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 	if err != nil {
 		return fmt.Errorf("error removing arguments for server '%s': %w", serverCtx.Name, err)
 	}
-
-	sorted := slices.Sorted(maps.Keys(argMap))
 
 	var msg string
 	switch res {
@@ -100,7 +98,7 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 	default:
 		msg = fmt.Sprintf(
 			"✓ Arguments removed for server '%s' (operation: %s): %v",
-			serverCtx.Name, string(res), sorted,
+			serverCtx.Name, res, sorted,
 		)
 	}
 

@@ -89,7 +89,7 @@ func (c *clearCmd) run(cobraCmd *cobra.Command, args []string) error {
 	case context.Noop:
 		msg = fmt.Sprintf("No changes — no volumes set for server '%s'", server.Name)
 	default:
-		msg = fmt.Sprintf("✓ Volumes cleared for server '%s' (operation: %s)", server.Name, string(res))
+		msg = fmt.Sprintf("✓ Volumes cleared for server '%s' (operation: %s)", server.Name, res)
 	}
 
 	if _, err := fmt.Fprintln(cobraCmd.OutOrStdout(), msg); err != nil {

@@ -99,7 +99,7 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 	default:
 		msg = fmt.Sprintf(
 			"✓ Environment variables set for server '%s' (operation: %s): %v",
-			server.Name, string(res), keys,
+			server.Name, res, keys,
 		)
 	}
 

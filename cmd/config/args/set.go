@@ -106,7 +106,7 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 	default:
 		msg = fmt.Sprintf(
 			"✓ Startup arguments %s for server '%s' (operation: %s): %v",
-			operation, server.Name, string(res), normalizedArgs,
+			operation, server.Name, res, normalizedArgs,
 		)
 	}
 

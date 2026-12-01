@@ -92,7 +92,7 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 	default:
 		msg = fmt.Sprintf(
 			"✓ Environment variables removed for server '%s' (operation: %s): %v",
-			serverCtx.Name, string(res), keys,
+			serverCtx.Name, res, keys,
 		)
 	}
 

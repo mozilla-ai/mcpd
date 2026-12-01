@@ -78,8 +78,7 @@ func (c *listCmd) run(cobraCmd *cobra.Command, args []string) error {
 	}
 
 	// Sort keys for deterministic output.
-	keys := slices.Collect(maps.Keys(server.RawVolumes))
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(server.RawVolumes))
 
 	for _, k := range keys {
 		if _, err := fmt.Fprintf(out, "  %s = %s\n", k, server.RawVolumes[k]); err != nil {
