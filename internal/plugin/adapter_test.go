@@ -3,6 +3,7 @@ package plugin
 import (
 	"context"
 	"net/http"
+	"slices"
 	"testing"
 	"time"
 
@@ -36,6 +37,49 @@ type stubPluginClient struct {
 
 	// stopWithHeaders is returned as a stopping plugin's own response headers when it is not nil.
 	stopWithHeaders map[string]string
+
+	// stopWithHeaderValues is returned as a stopping plugin's own response headers when it is not
+	// nil, in both wire fields, as a plugin built against the current contract sets them.
+	stopWithHeaderValues map[string][]string
+}
+
+// stopResponse returns the response a stopping plugin authors, with its headers in both wire fields
+// when stopWithHeaderValues is set.
+func (s *stubPluginClient) stopResponse() *pluginv1.HTTPResponse {
+	out := &pluginv1.HTTPResponse{
+		Continue:   false,
+		StatusCode: http.StatusForbidden,
+		Headers:    s.stopWithHeaders,
+		Body:       []byte("denied"),
+	}
+
+	if s.stopWithHeaderValues == nil {
+		return out
+	}
+
+	out.Headers = make(map[string]string, len(s.stopWithHeaderValues))
+	out.HeaderValues = make(map[string]*pluginv1.HeaderValues, len(s.stopWithHeaderValues))
+
+	for name, values := range s.stopWithHeaderValues {
+		out.Headers[name] = values[0]
+		out.HeaderValues[name] = &pluginv1.HeaderValues{Values: slices.Clone(values)}
+	}
+
+	return out
+}
+
+// cloneHeaderValues copies the multi-value header field a plugin was sent, so a stub can echo it.
+func cloneHeaderValues(in map[string]*pluginv1.HeaderValues) map[string]*pluginv1.HeaderValues {
+	if in == nil {
+		return nil
+	}
+
+	out := make(map[string]*pluginv1.HeaderValues, len(in))
+	for name, values := range in {
+		out[name] = &pluginv1.HeaderValues{Values: slices.Clone(values.Values)}
+	}
+
+	return out
 }
 
 func (s *stubPluginClient) Configure(
@@ -95,13 +139,8 @@ func (s *stubPluginClient) HandleRequest(
 ) (*pluginv1.HTTPResponse, error) {
 	s.sentRequest = in
 
-	if s.stopWithHeaders != nil {
-		return &pluginv1.HTTPResponse{
-			Continue:   false,
-			StatusCode: http.StatusForbidden,
-			Headers:    s.stopWithHeaders,
-			Body:       []byte("denied"),
-		}, nil
+	if s.stopWithHeaders != nil || s.stopWithHeaderValues != nil {
+		return s.stopResponse(), nil
 	}
 
 	out := &pluginv1.HTTPResponse{Continue: true}
@@ -119,9 +158,12 @@ func (s *stubPluginClient) HandleRequest(
 		for name, value := range in.Headers {
 			mod.Headers[name] = value
 		}
+
+		mod.HeaderValues = cloneHeaderValues(in.HeaderValues)
 	}
 	for name, value := range s.extraRequestHeaders {
 		mod.Headers[name] = value
+		delete(mod.HeaderValues, name)
 	}
 	//nolint:staticcheck // SA1019: the stub stands for a plugin built against the older contract.
 	out.ModifiedRequest = mod
@@ -136,13 +178,8 @@ func (s *stubPluginClient) HandleResponse(
 ) (*pluginv1.HTTPResponse, error) {
 	s.sentResponse = in
 
-	if s.stopWithHeaders != nil {
-		return &pluginv1.HTTPResponse{
-			Continue:   false,
-			StatusCode: http.StatusForbidden,
-			Headers:    s.stopWithHeaders,
-			Body:       []byte("denied"),
-		}, nil
+	if s.stopWithHeaders != nil || s.stopWithHeaderValues != nil {
+		return s.stopResponse(), nil
 	}
 
 	out := &pluginv1.HTTPResponse{Continue: true}
@@ -155,9 +192,12 @@ func (s *stubPluginClient) HandleResponse(
 		for name, value := range in.Headers {
 			out.Headers[name] = value
 		}
+
+		out.HeaderValues = cloneHeaderValues(in.HeaderValues)
 	}
 	for name, value := range s.extraResponseHeaders {
 		out.Headers[name] = value
+		delete(out.HeaderValues, name)
 	}
 
 	return out, nil
@@ -172,9 +212,10 @@ func newTestAdapter(t *testing.T, client *stubPluginClient) *GRPCAdapter {
 	return adapter
 }
 
-// TestGRPCAdapter_HandleRequest_SendsOneValuePerHeader documents the wire format's limit, which is the
-// reason an echo cannot be read as a request to change a header.
-func TestGRPCAdapter_HandleRequest_SendsOneValuePerHeader(t *testing.T) {
+// TestGRPCAdapter_HandleRequest_SendsEveryHeaderValue pins that a plugin reads every value of a
+// repeated header, and that the single-value field still carries the first value for a plugin that
+// reads only that field.
+func TestGRPCAdapter_HandleRequest_SendsEveryHeaderValue(t *testing.T) {
 	t.Parallel()
 
 	client := &stubPluginClient{}
@@ -188,6 +229,29 @@ func TestGRPCAdapter_HandleRequest_SendsOneValuePerHeader(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, "application/json", client.sentRequest.Headers["Accept"])
+	require.Equal(t,
+		[]string{"application/json", "text/event-stream"},
+		client.sentRequest.HeaderValues["Accept"].GetValues(),
+	)
+}
+
+// TestGRPCAdapter_HandleResponse_SendsEveryHeaderValue pins the same rule on the response flow, where
+// a repeated header such as Set-Cookie is ordinary.
+func TestGRPCAdapter_HandleResponse_SendsEveryHeaderValue(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{}
+	adapter := newTestAdapter(t, client)
+
+	_, err := adapter.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+		Headers:    http.Header{"Set-Cookie": {"a=1", "b=2"}},
+	})
+	require.NoError(t, err)
+
+	require.Equal(t, "a=1", client.sentResponse.Headers["Set-Cookie"])
+	require.Equal(t, []string{"a=1", "b=2"}, client.sentResponse.HeaderValues["Set-Cookie"].GetValues())
 }
 
 // TestGRPCAdapter_HandleRequest_EchoedHeaderIsNotAChange pins the rule that a plugin returning the
@@ -251,6 +315,42 @@ func TestGRPCAdapter_HandleRequest_StoppingPluginKeepsItsOwnHeaders(t *testing.T
 	require.Equal(t, "30", resp.Headers.Get("Retry-After"))
 }
 
+// TestGRPCAdapter_HandleRequest_StoppingPluginKeepsEveryHeaderValue pins that every value a stopping
+// plugin sets reaches the host, so a plugin that authors two cookies does not lose one.
+func TestGRPCAdapter_HandleRequest_StoppingPluginKeepsEveryHeaderValue(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{stopWithHeaderValues: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}}
+	adapter := newTestAdapter(t, client)
+
+	resp, err := adapter.HandleRequest(context.Background(), &HTTPRequest{
+		Method: http.MethodGet,
+		Path:   "/original",
+	})
+	require.NoError(t, err)
+
+	require.False(t, resp.Continue)
+	require.Equal(t, []string{"a=1", "b=2"}, resp.Headers.Values("Set-Cookie"))
+}
+
+// TestGRPCAdapter_HandleResponse_StoppingPluginKeepsEveryHeaderValue pins the same rule on the
+// response flow.
+func TestGRPCAdapter_HandleResponse_StoppingPluginKeepsEveryHeaderValue(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{stopWithHeaderValues: map[string][]string{"Set-Cookie": {"a=1", "b=2"}}}
+	adapter := newTestAdapter(t, client)
+
+	result, err := adapter.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+	})
+	require.NoError(t, err)
+
+	require.False(t, result.Continue)
+	require.Equal(t, []string{"a=1", "b=2"}, result.Headers.Values("Set-Cookie"))
+}
+
 // TestGRPCAdapter_HandleResponse_EchoedHeaderIsNotAChange pins the echo rule on the response flow.
 func TestGRPCAdapter_HandleResponse_EchoedHeaderIsNotAChange(t *testing.T) {
 	t.Parallel()
@@ -303,5 +403,6 @@ func TestGRPCAdapter_HandleRequest_CanonicalizesAHeaderNameOnTheWire(t *testing.
 	require.NoError(t, err)
 
 	require.Equal(t, "a", client.sentRequest.Headers["X-Multi"])
+	require.Equal(t, []string{"a", "b"}, client.sentRequest.HeaderValues["X-Multi"].GetValues())
 	require.Empty(t, resp.ModifiedRequest.Headers)
 }
