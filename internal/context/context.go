@@ -341,8 +341,9 @@ func ensureLinkedFile(path string, fileMode os.FileMode) error {
 // NOTE: A path naming a symlink resolves to the file it names, so the link survives the save. Replacing
 // the link would leave that file holding what it held before, with every later read taking the new
 // location instead. A link naming a file that is not there yet has that file created, so a first save
-// through such a link keeps it as well. A mode already at least as restrictive as the requested one is
-// kept, so a save never widens access to a file an operator tightened.
+// through such a link keeps it as well. Permission bits already at least as restrictive as the requested
+// ones are kept, so a save does not widen the bits an operator tightened. A rename replaces the file
+// itself, so nothing else it carries survives.
 func ensureStoredTarget(path string, fileMode os.FileMode) (string, os.FileMode, error) {
 	if err := ensureLinkedFile(path, fileMode); err != nil {
 		return "", 0, err
@@ -363,7 +364,7 @@ func ensureStoredTarget(path string, fileMode os.FileMode) (string, os.FileMode,
 		return "", 0, fmt.Errorf("could not inspect the execution context file '%s': %w", resolved, err)
 	}
 
-	if held := info.Mode().Perm(); held & ^fileMode == 0 {
+	if held := info.Mode().Perm(); held&^fileMode == 0 {
 		return resolved, held, nil
 	}
 
