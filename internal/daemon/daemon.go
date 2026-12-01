@@ -233,23 +233,26 @@ func (d *Daemon) StartAndManage(ctx context.Context) error {
 // (nil if all servers start successfully).
 func (d *Daemon) startMCPServers(ctx context.Context) error {
 	errs := make([]error, 0, len(d.runtimeServers))
-	mu := sync.Mutex{}
-	runGroup, runCtx := errgroup.WithContext(ctx)
+	var mu sync.Mutex
+
+	// NOTE: This join must not derive a context. startMCPServer hands the context it
+	// receives to goroutines that outlive startup, and a derived one is canceled here.
+	var wg sync.WaitGroup
 
 	for _, s := range d.runtimeServers {
-		s := s
-		runGroup.Go(func() error {
-			if err := d.startMCPServer(runCtx, s); err != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			if err := d.startMCPServer(ctx, s); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Errorf("%s: %w", s.Name(), err))
 				mu.Unlock()
 			}
-			// Since errors are collected, return nil to prevent context cancellation.
-			return nil
-		})
+		}()
 	}
 
-	_ = runGroup.Wait()
+	wg.Wait()
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -350,15 +353,26 @@ func (d *Daemon) startMCPServer(ctx context.Context, server runtime.Server) erro
 			default:
 				line, err := reader.ReadString('\n')
 				if ctx.Err() != nil {
-					// Context canceled — probably shutting down, don't log the I/O error
+					// The daemon is shutting down. The line already read is still
+					// worth logging, unlike the I/O error that comes with it.
+					parseAndLogMCPMessage(logger, line)
+
 					return
 				}
-				if err != nil && err != io.EOF {
+				if err != nil && !errors.Is(err, io.EOF) {
 					logger.Error("Error reading stderr", "error", err)
 					return
 				}
 
+				// A final line without a trailing newline arrives alongside the EOF,
+				// so it is logged before the loop ends.
 				parseAndLogMCPMessage(logger, line)
+
+				// NOTE: The reader returns EOF without blocking once the stream is
+				// done, so the loop would spin rather than park.
+				if errors.Is(err, io.EOF) {
+					return
+				}
 			}
 		}
 	}(ctx, logger, stderr)
