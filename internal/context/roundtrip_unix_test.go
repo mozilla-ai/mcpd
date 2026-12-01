@@ -48,7 +48,11 @@ func TestSaveConfig_ReportsAPathItCannotResolve(t *testing.T) {
 	// A directory that cannot be searched is the cheapest way to arrange a path that cannot be resolved.
 	require.NoError(t, os.Chmod(stored, 0o000))
 	t.Cleanup(func() {
-		_ = os.Chmod(stored, 0o700)
+		// A directory left unsearchable cannot be removed, so a failure here is reported rather than
+		// left to surface as a failure to remove the temporary directory.
+		if err := os.Chmod(stored, 0o700); err != nil {
+			t.Errorf("could not restore the permissions on '%s': %v", stored, err)
+		}
 	})
 
 	res, err := cfg.Upsert(srv.WithEnv(map[string]string{"TOKEN": "changed"}))
@@ -154,7 +158,11 @@ TOKEN = "kept"
 	// replacement file cannot be created in it.
 	require.NoError(t, os.Chmod(dir, 0o500))
 	t.Cleanup(func() {
-		_ = os.Chmod(dir, 0o700)
+		// A directory left read-only cannot be removed, so a failure here is reported rather than left
+		// to surface as a failure to remove the temporary directory.
+		if err := os.Chmod(dir, 0o700); err != nil {
+			t.Errorf("could not restore the permissions on '%s': %v", dir, err)
+		}
 	})
 
 	res, err := cfg.Upsert(srv.WithEnv(map[string]string{"TOKEN": "changed"}))
