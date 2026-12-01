@@ -293,6 +293,63 @@ func NewExportedContext(name string, args []string, env map[string]string) Serve
 	}
 }
 
+// ensureLinkedFile creates the file a symlink names where that file is not there yet, so that resolving
+// the given path reports a file rather than failing.
+//
+// NOTE: The operating system follows the link, so a chain of links ending at a file that is not there yet
+// has the file the last link names created. A path that is not a symlink is left alone.
+func ensureLinkedFile(path string, fileMode os.FileMode) error {
+	info, err := os.Lstat(path)
+	if err != nil || info.Mode()&os.ModeSymlink == 0 {
+		return nil
+	}
+
+	if _, err := os.Stat(path); !errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, fileMode)
+	if err != nil {
+		return fmt.Errorf("could not create the execution context file that '%s' names: %w", path, err)
+	}
+
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("could not close the execution context file that '%s' names: %w", path, err)
+	}
+
+	return nil
+}
+
+// ensureStoredTarget reports the file a save replaces and the mode to give it.
+//
+// NOTE: A path naming a symlink resolves to the file it names, so the link survives the save. Replacing
+// the link would leave that file holding what it held before, with every later read taking the new
+// location instead. A link naming a file that is not there yet has that file created, so a first save
+// through such a link keeps it as well. A mode already at least as restrictive as the requested one is
+// kept, so a save never widens access to a file an operator tightened.
+func ensureStoredTarget(path string, fileMode os.FileMode) (string, os.FileMode, error) {
+	if err := ensureLinkedFile(path, fileMode); err != nil {
+		return "", 0, err
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		// Nothing is stored at the path yet, so there is no link to follow and no mode to keep.
+		return path, fileMode, nil
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return resolved, fileMode, nil
+	}
+
+	if held := info.Mode().Perm(); held & ^fileMode == 0 {
+		return resolved, held, nil
+	}
+
+	return resolved, fileMode, nil
+}
+
 // expandedMap returns the values with every variable reference resolved.
 // A reference to a variable that is not set resolves to an empty string.
 func expandedMap(values map[string]string) map[string]string {
@@ -369,7 +426,10 @@ func (c *ExecutionContextConfig) saveConfig(
 		return fmt.Errorf("could not ensure execution context directory exists: %w", err)
 	}
 
-	target, mode := storedTarget(path, fileMode)
+	target, mode, err := ensureStoredTarget(path, fileMode)
+	if err != nil {
+		return err
+	}
 
 	tmpPath, err := c.writeTempConfig(target, mode)
 	if err != nil {
@@ -384,31 +444,6 @@ func (c *ExecutionContextConfig) saveConfig(
 	}
 
 	return nil
-}
-
-// storedTarget reports the file a save replaces and the mode to give it.
-//
-// NOTE: A path naming a symlink resolves to the file it names, so the link survives the save. Replacing
-// the link would leave that file holding what it held before, with every later read taking the new
-// location instead. A mode already at least as restrictive as the requested one is kept, so a save never
-// widens access to a file an operator tightened.
-func storedTarget(path string, fileMode os.FileMode) (string, os.FileMode) {
-	resolved, err := filepath.EvalSymlinks(path)
-	if err != nil {
-		// Nothing is stored at the path yet, so there is no link to follow and no mode to keep.
-		return path, fileMode
-	}
-
-	info, err := os.Stat(resolved)
-	if err != nil {
-		return resolved, fileMode
-	}
-
-	if held := info.Mode().Perm(); held & ^fileMode == 0 {
-		return resolved, held
-	}
-
-	return resolved, fileMode
 }
 
 // writeTempConfig encodes the configuration into a new file beside the given path and reports where that
