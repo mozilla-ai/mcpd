@@ -12,7 +12,7 @@ import (
 	cmdopts "github.com/mozilla-ai/mcpd/internal/cmd/options"
 	"github.com/mozilla-ai/mcpd/internal/cmd/output"
 	"github.com/mozilla-ai/mcpd/internal/config"
-	"github.com/mozilla-ai/mcpd/internal/filter"
+	"github.com/mozilla-ai/mcpd/internal/domain"
 	"github.com/mozilla-ai/mcpd/internal/flags"
 	"github.com/mozilla-ai/mcpd/internal/printer"
 	"github.com/mozilla-ai/mcpd/internal/registry"
@@ -151,10 +151,11 @@ func (c *ListCmd) resolveServerTools(s *config.ServerEntry) ([]string, error) {
 		return nil, fmt.Errorf("failed to resolve server '%s': %w", s.Name, err)
 	}
 
-	// Extract and normalize all available tools.
+	// Report each tool under the name the registry gives it, because that is the name the MCP server
+	// answers to and the name a caller has to use.
 	allTools := make([]string, len(serverResult.Tools))
 	for i, tool := range serverResult.Tools {
-		allTools[i] = filter.NormalizeString(tool.Name)
+		allTools[i] = domain.ToolName(tool.Name).String()
 	}
 
 	return allTools, nil
@@ -166,8 +167,9 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored name keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return handler.HandleError(fmt.Errorf("server-name is required"))
 	}
 
@@ -176,22 +178,14 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 		return handler.HandleError(err)
 	}
 
-	// Find the server in the configuration.
-	var foundServer *config.ServerEntry
-	for _, srv := range cfg.ListServers() {
-		if srv.Name == serverName {
-			foundServer = &srv
-			break
-		}
-	}
-
-	if foundServer == nil {
-		return handler.HandleError(fmt.Errorf("server '%s' not found in configuration", serverName))
+	foundServer, err := config.Server(cfg.ListServers(), serverName)
+	if err != nil {
+		return handler.HandleError(err)
 	}
 
 	tools := foundServer.Tools
 	if c.allTools {
-		tools, err = c.resolveServerTools(foundServer)
+		tools, err = c.resolveServerTools(&foundServer)
 		if err != nil {
 			return handler.HandleError(err)
 		}

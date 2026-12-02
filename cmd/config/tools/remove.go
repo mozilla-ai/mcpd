@@ -45,8 +45,9 @@ func NewRemoveCmd(baseCmd *cmd.BaseCmd, opt ...cmdopts.CmdOption) (*cobra.Comman
 }
 
 func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored name keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return fmt.Errorf("server-name is required")
 	}
 
@@ -62,48 +63,43 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	for _, srv := range cfg.ListServers() {
-		if srv.Name != serverName {
-			continue
+	srv, err := config.Server(cfg.ListServers(), serverName)
+	if err != nil {
+		return err
+	}
+
+	// NOTE: The entry shares the configuration's own tool slice, so it is copied before an element is
+	// removed.
+	srv.Tools = slices.Clone(srv.Tools)
+
+	removed := map[string]struct{}{}
+
+	for k := range toolsMap {
+		if idx := slices.Index(srv.Tools, k); idx >= 0 {
+			srv.Tools = slices.Delete(srv.Tools, idx, idx+1)
+			removed[k] = struct{}{}
 		}
+	}
 
-		removed := map[string]struct{}{}
+	// Validate that at least one tool remains.
+	if len(srv.Tools) == 0 {
+		return fmt.Errorf("cannot remove all tools from server '%s'\n"+
+			"To remove the server instead use: mcpd remove %s", srv.Name, srv.Name)
+	}
 
-		for k := range toolsMap {
-			if idx := slices.Index(srv.Tools, k); idx >= 0 {
-				srv.Tools = slices.Delete(srv.Tools, idx, idx+1)
-				removed[k] = struct{}{}
-			}
-		}
+	// The stored name is used rather than the supplied one, because the lookup above matched without
+	// regard to case and the configuration holds only the spelling it was written with.
+	if err := cfg.UpdateServer(srv); err != nil {
+		return fmt.Errorf("unable to remove tools for server '%s': %w", srv.Name, err)
+	}
 
-		// Validate that at least one tool remains.
-		if len(srv.Tools) == 0 {
-			return fmt.Errorf("cannot remove all tools from server '%s'\n"+
-				"To remove the server instead use: mcpd remove %s", serverName, serverName)
-		}
+	msg := "✓ Command completed successfully, no tools required removal\n"
+	if len(removed) > 0 {
+		msg = fmt.Sprintf("✓ Tools removed for server '%s': %v\n", srv.Name, slices.Collect(maps.Keys(removed)))
+	}
 
-		// Update server in config by removing and re-adding.
-		err = cfg.RemoveServer(serverName)
-		if err != nil {
-			return fmt.Errorf("error removing server, unable to remove tools for server %s: %w", serverName, err)
-		}
-
-		err = cfg.AddServer(srv)
-		if err != nil {
-			return fmt.Errorf("error adding server, unable to remove tools for server %s: %w", serverName, err)
-		}
-
-		msg := "✓ Command completed successfully, no tools required removal\n"
-		if len(removed) > 0 {
-			msg = fmt.Sprintf("✓ Tools removed for server '%s': %v\n", serverName, slices.Collect(maps.Keys(removed)))
-		}
-
-		_, err = fmt.Fprint(cmd.OutOrStdout(), msg)
-		if err != nil {
-			return err
-		}
-
-		break
+	if _, err := fmt.Fprint(cmd.OutOrStdout(), msg); err != nil {
+		return err
 	}
 
 	return nil

@@ -1,6 +1,7 @@
 package files
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -16,6 +17,9 @@ const (
 	// EnvVarXDGCacheHome is the XDG Base Directory env var name for cache files.
 	EnvVarXDGCacheHome = "XDG_CACHE_HOME"
 )
+
+// errUnsafeDir is returned when a directory fails a security check.
+var errUnsafeDir = errors.New("directory is not safe")
 
 // AppDirName returns the name of the application directory for use in user-specific operations where data is being written.
 func AppDirName() string {
@@ -98,6 +102,19 @@ func EnsureAtLeastSecureDir(path string) error {
 	return ensureAtLeastDir(path, perms.SecureDir)
 }
 
+// SecureTempDir creates a directory with a random name under parent, named as os.MkdirTemp does.
+// The returned directory is private to the effective user on a platform with POSIX permissions.
+// A directory that fails the check is removed where possible, and the error reports both failures.
+//
+// NOTE: Creation already makes the directory private, so the check only catches a directory that
+// another user substituted between creation and the check. It narrows that race rather than
+// closing it.
+//
+// NOTE: The caller owns the returned directory and must remove it.
+func SecureTempDir(parent string, pattern string) (string, error) {
+	return secureTempDir(parent, pattern, makeDirPrivate)
+}
+
 // UserSpecificCacheDir returns the directory that should be used to store any user-specific cache files.
 // It adheres to the XDG Base Directory Specification, respecting the XDG_CACHE_HOME environment variable.
 // When XDG_CACHE_HOME is not set, it defaults to ~/.cache/mcpd
@@ -158,6 +175,25 @@ func ensureAtLeastDir(path string, perm os.FileMode) error {
 func isPermissionAcceptable(actual, required os.FileMode) bool {
 	// Check that actual doesn't grant any permissions that required doesn't grant.
 	return (actual & ^required) == 0
+}
+
+// secureTempDir creates a directory under parent and makes it private with makePrivate,
+// removing it where makePrivate reports that it is not private.
+func secureTempDir(parent string, pattern string, makePrivate func(string) error) (string, error) {
+	dir, err := os.MkdirTemp(parent, pattern)
+	if err != nil {
+		return "", fmt.Errorf("could not create private directory in '%s': %w", parent, err)
+	}
+
+	if err := makePrivate(dir); err != nil {
+		if rmErr := os.RemoveAll(dir); rmErr != nil {
+			err = errors.Join(err, fmt.Errorf("could not remove directory '%s': %w", dir, rmErr))
+		}
+
+		return "", err
+	}
+
+	return dir, nil
 }
 
 // userSpecificDir returns a user-specific directory following XDG Base Directory Specification.

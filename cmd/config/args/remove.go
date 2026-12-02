@@ -54,8 +54,9 @@ func NewRemoveCmd(baseCmd *cmd.BaseCmd, opt ...options.CmdOption) (*cobra.Comman
 }
 
 func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return fmt.Errorf("server-name is required")
 	}
 
@@ -83,13 +84,13 @@ func (c *RemoveCmd) run(cmd *cobra.Command, args []string) error {
 	serverCtx.Args = filtered
 	res, err := cfg.Upsert(serverCtx)
 	if err != nil {
-		return fmt.Errorf("error removing arguments for server '%s': %w", serverName, err)
+		return fmt.Errorf("error removing arguments for server '%s': %w", serverCtx.Name, err)
 	}
 
 	if _, err := fmt.Fprintf(
 		cmd.OutOrStdout(),
 		"✓ Arguments removed for server '%s' (operation: %s): %v\n",
-		serverName,
+		serverCtx.Name,
 		string(res),
 		slices.Collect(maps.Keys(argMap)),
 	); err != nil {
