@@ -4,11 +4,13 @@ import (
 	"fmt"
 	"os"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/BurntSushi/toml"
 
 	"github.com/mozilla-ai/mcpd/internal/context"
+	"github.com/mozilla-ai/mcpd/internal/domain"
 	"github.com/mozilla-ai/mcpd/internal/flags"
 	"github.com/mozilla-ai/mcpd/internal/perms"
 )
@@ -69,7 +71,21 @@ func (d *DefaultLoader) Load(path string) (Modifier, error) {
 }
 
 // AddServer attempts to persist a new MCP Server to the configuration file (.mcpd.toml).
+// Returns an error without changing the configuration if a server already holds the entry's name key.
 func (c *Config) AddServer(entry ServerEntry) error {
+	// A server is looked up by its name's key, so a pair sharing one key would collapse onto one server,
+	// leaving the other unreachable and its process unmanaged.
+	key := domain.ServerName(entry.Name).Key()
+	for _, srv := range c.Servers {
+		if domain.ServerName(srv.Name).Key() == key {
+			return fmt.Errorf(
+				"duplicate server name %s: already declared as %s",
+				quoted(entry.Name),
+				quoted(srv.Name),
+			)
+		}
+	}
+
 	// Add server
 	c.Servers = append(c.Servers, entry)
 
@@ -88,30 +104,49 @@ func (c *Config) AddServer(entry ServerEntry) error {
 
 // RemoveServer removes a server entry by name from the configuration file (.mcpd.toml).
 func (c *Config) RemoveServer(name string) error {
-	name = strings.TrimSpace(name)
-	if name == "" {
-		return fmt.Errorf("server name cannot be empty")
+	idx, err := serverIndex(c.Servers, name)
+	if err != nil {
+		return err
 	}
 
-	// Filter out servers matching the given name
-	filtered := make([]ServerEntry, 0, len(c.Servers))
-	for _, s := range c.Servers {
-		if s.Name != name {
-			filtered = append(filtered, s)
-		}
-	}
-
-	if len(filtered) == len(c.Servers) {
-		return fmt.Errorf("server '%s' not found in config", name)
-	}
-
-	c.Servers = filtered
+	c.Servers = slices.Delete(slices.Clone(c.Servers), idx, idx+1)
 
 	if err := c.validate(); err != nil {
 		return err
 	}
 
 	if err := c.saveConfig(); err != nil {
+		return fmt.Errorf("failed to save updated config: %w", err)
+	}
+
+	return nil
+}
+
+// UpdateServer replaces the entry holding the given server's name, matching the name without regard to
+// case, and persists the configuration in one write.
+// Returns an error without changing the configuration when no entry holds the name, when two entries hold
+// it and neither is named exactly, or when the replacement is not valid.
+func (c *Config) UpdateServer(entry ServerEntry) error {
+	idx, err := serverIndex(c.Servers, entry.Name)
+	if err != nil {
+		return err
+	}
+
+	previous := c.Servers
+
+	servers := slices.Clone(c.Servers)
+	servers[idx] = entry
+	c.Servers = servers
+
+	if err := c.validate(); err != nil {
+		c.Servers = previous
+
+		return err
+	}
+
+	if err := c.saveConfig(); err != nil {
+		c.Servers = previous
+
 		return fmt.Errorf("failed to save updated config: %w", err)
 	}
 
@@ -221,6 +256,89 @@ func (c *Config) MovePlugin(category Category, name string, opts ...MoveOption) 
 	return result, nil
 }
 
+// Server returns the entry holding the given server name, matching the name without regard to case and to
+// surrounding whitespace, as it is matched wherever one is supplied.
+// Returns an error naming every candidate when two entries hold the name under one key and neither is
+// named exactly.
+//
+// NOTE: A configuration written by an earlier release may hold two names sharing one key, so an exact name
+// selects one of the two.
+func Server(servers []ServerEntry, name string) (ServerEntry, error) {
+	idx, err := serverIndex(servers, name)
+	if err != nil {
+		return ServerEntry{}, err
+	}
+
+	return servers[idx], nil
+}
+
+// serverIndex returns the index of the entry holding the given server name.
+func serverIndex(servers []ServerEntry, name string) (int, error) {
+	// An entry named exactly is selected before the name is trimmed, so an entry whose stored name
+	// carries surrounding whitespace can still be named.
+	if idx := slices.IndexFunc(servers, func(s ServerEntry) bool { return s.Name == name }); idx >= 0 {
+		return idx, nil
+	}
+
+	name = strings.TrimSpace(name)
+	if name == "" {
+		return 0, fmt.Errorf("server name cannot be empty")
+	}
+
+	key := domain.ServerName(name).Key()
+
+	matches := make([]int, 0, len(servers))
+	for i, s := range servers {
+		if domain.ServerName(s.Name).Key() == key {
+			matches = append(matches, i)
+		}
+	}
+
+	switch len(matches) {
+	case 0:
+		return 0, fmt.Errorf("server %s not found in configuration", quoted(name))
+	case 1:
+		return matches[0], nil
+	}
+
+	for _, i := range matches {
+		if servers[i].Name == name {
+			return i, nil
+		}
+	}
+
+	names := make([]string, 0, len(matches))
+	for _, i := range matches {
+		names = append(names, servers[i].Name)
+	}
+	slices.Sort(names)
+
+	// NOTE: Each candidate is quoted, or a name keeping surrounding whitespace reads the same as its
+	// trimmed sibling and cannot be told apart in the message.
+	for i, n := range names {
+		names[i] = quoted(n)
+	}
+
+	return 0, fmt.Errorf(
+		"server %s matches more than one entry: %s, so name one of them exactly",
+		quoted(name),
+		strings.Join(names, ", "),
+	)
+}
+
+// quoted renders a configuration value for a message, wrapped in the single quotes the messages in this
+// package use, with every character escaped that would end the line it is written on, overwrite that
+// line, or read as the quoting itself. It owns the quotes as well as the escaping, so the two cannot
+// disagree about which delimiter is in play.
+func quoted(value string) string {
+	// strconv.Quote escapes a backslash the value holds before anything else, so the escaped quote added
+	// below cannot be read as a backslash followed by a quote. Its own double quotes are dropped.
+	escaped := strconv.Quote(value)
+	escaped = escaped[1 : len(escaped)-1]
+
+	return "'" + strings.ReplaceAll(escaped, "'", `\'`) + "'"
+}
+
 // keyFor generates a temporary version of the ServerEntry to be used as a composite key.
 // It consists of the name of the server and the package without version information.
 func keyFor(entry ServerEntry) serverKey {
@@ -298,22 +416,30 @@ func (c *Config) validateServers() error {
 	return nil
 }
 
-// validateFields ensures that all ServerEntry's in Config have a name and package.
+// validateFields ensures that all ServerEntry's in Config have a name and package, and that no two of
+// them hold the same name.
+//
+// NOTE: Two names sharing one key are accepted, so a configuration written by an earlier release can be
+// read and repaired.
 func (c *Config) validateFields() error {
-	seen := map[string]struct{}{}
+	seen := make(map[string]struct{}, len(c.Servers))
 
 	for _, entry := range c.Servers {
-		if _, ok := seen[entry.Name]; ok {
-			return fmt.Errorf("duplicate server name '%s'", entry.Name)
-		}
-		seen[entry.Name] = struct{}{}
 		if strings.TrimSpace(entry.Name) == "" {
 			return fmt.Errorf("server entry has empty name")
 		}
 		if strings.TrimSpace(entry.Package) == "" {
 			return fmt.Errorf("server entry has empty package")
 		}
+
+		// One name held twice leaves every lookup reaching the first entry only.
+		if _, exists := seen[entry.Name]; exists {
+			return fmt.Errorf("duplicate server name %s", quoted(entry.Name))
+		}
+
+		seen[entry.Name] = struct{}{}
 	}
+
 	return nil
 }
 
@@ -324,7 +450,7 @@ func (c *Config) validateDistinct() error {
 	for _, entry := range c.Servers {
 		k := keyFor(entry)
 		if _, exists := seen[k]; exists {
-			return fmt.Errorf("duplicate server entry: name: '%s' package: '%s'", k.Name, k.Package)
+			return fmt.Errorf("duplicate server entry: name: %s package: %s", quoted(k.Name), quoted(k.Package))
 		}
 		seen[k] = struct{}{}
 	}

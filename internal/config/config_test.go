@@ -3,6 +3,7 @@ package config
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/BurntSushi/toml"
@@ -125,6 +126,63 @@ func TestRemoveServer_RemovesCorrectEntry(t *testing.T) {
 	require.Equal(t, "bar", loaded.Servers[0].Name)
 }
 
+func TestRemoveServer_MatchesWithoutRegardToCase(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers: []ServerEntry{
+			{Name: "github", Package: "x::github@latest"},
+			{Name: "time", Package: "x::time@latest"},
+		},
+	}
+
+	require.NoError(t, cfg.RemoveServer(" GitHub "))
+
+	require.Len(t, cfg.Servers, 1)
+	require.Equal(t, "time", cfg.Servers[0].Name)
+}
+
+// TestRemoveServer_DecidesBetweenNamesSharingOneKey pins that a configuration written by an earlier
+// release, which may hold two names sharing one key, can still be repaired one entry at a time.
+func TestRemoveServer_DecidesBetweenNamesSharingOneKey(t *testing.T) {
+	t.Parallel()
+
+	newConfig := func(t *testing.T) *Config {
+		t.Helper()
+
+		return &Config{
+			configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+			Servers: []ServerEntry{
+				{Name: "github", Package: "x::github@latest"},
+				{Name: "GitHub", Package: "x::other@latest"},
+			},
+		}
+	}
+
+	t.Run("an exact name removes that entry alone", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := newConfig(t)
+		require.NoError(t, cfg.RemoveServer("GitHub"))
+
+		require.Len(t, cfg.Servers, 1)
+		require.Equal(t, "github", cfg.Servers[0].Name)
+	})
+
+	t.Run("a name matching neither exactly names both", func(t *testing.T) {
+		t.Parallel()
+
+		cfg := newConfig(t)
+		err := cfg.RemoveServer("GITHUB")
+
+		require.Error(t, err)
+		require.Contains(t, err.Error(), "GitHub")
+		require.Contains(t, err.Error(), "github")
+		require.Len(t, cfg.Servers, 2, "an ambiguous name must not remove anything")
+	})
+}
+
 func TestRemoveServer_ErrorsIfNotFound(t *testing.T) {
 	cfg := &Config{
 		configFilePath: "dummy-path",
@@ -146,6 +204,57 @@ func TestRemoveServer_ErrorsIfEmptyName(t *testing.T) {
 	err := cfg.RemoveServer("  ")
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "server name cannot be empty")
+}
+
+func TestQuoted(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		value    string
+		expected string
+	}{
+		{
+			name:     "a plain name is quoted and otherwise unchanged",
+			value:    "github",
+			expected: `'github'`,
+		},
+		{
+			name:     "an empty value is quoted",
+			value:    "",
+			expected: `''`,
+		},
+		{
+			name:     "a newline cannot end the line",
+			value:    "foo\nbar",
+			expected: `'foo\nbar'`,
+		},
+		{
+			name:     "a carriage return cannot overwrite the line",
+			value:    "foo\rbar",
+			expected: `'foo\rbar'`,
+		},
+		{
+			name:     "a quote cannot read as the quoting",
+			value:    "foo'bar",
+			expected: `'foo\'bar'`,
+		},
+		{
+			// NOTE: A backslash is escaped before the quote is, so this reads back as a backslash followed
+			// by a quote rather than as an escaped quote, and differs from the case above.
+			name:     "a backslash before a quote stays distinct from an escaped quote",
+			value:    `foo\'bar`,
+			expected: `'foo\\\'bar'`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tc.expected, quoted(tc.value))
+		})
+	}
 }
 
 func TestStripVersion(t *testing.T) {
@@ -1066,4 +1175,515 @@ func TestSaveConfig_RefusesAConfigItCannotLoad(t *testing.T) {
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "CORS is enabled but no origins are allowed")
 	require.NoFileExists(t, path, "an invalid config must not reach disk")
+}
+
+// TestAddServer_EscapesAControlCharacterInTheNamesItReports pins that the duplicate error renders a name
+// holding a control character as text. The message exists to tell two near-identical names apart, and a
+// raw control character ends or overwrites the line it is written on.
+func TestAddServer_EscapesAControlCharacterInTheNamesItReports(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		Servers: []ServerEntry{
+			{
+				Name:    "github\n",
+				Package: "uvx::a@1.0.0",
+			},
+		},
+	}
+
+	err := cfg.AddServer(ServerEntry{
+		Name:    "github\r",
+		Package: "uvx::b@1.0.0",
+	})
+
+	require.EqualError(t, err, `duplicate server name 'github\r': already declared as 'github\n'`)
+}
+
+// TestAddServer_EscapesAQuoteInTheNamesItReports pins that a name holding the quote the message itself
+// uses cannot read as two names, because the reader would be unable to name either of them exactly.
+func TestAddServer_EscapesAQuoteInTheNamesItReports(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		Servers: []ServerEntry{
+			{
+				Name:    "foo', 'bar",
+				Package: "uvx::a@1.0.0",
+			},
+		},
+	}
+
+	err := cfg.AddServer(ServerEntry{
+		Name:    "FOO', 'BAR",
+		Package: "uvx::b@1.0.0",
+	})
+
+	require.EqualError(t, err, `duplicate server name 'FOO\', \'BAR': already declared as 'foo\', \'bar'`)
+}
+
+// TestAddServer_RefusesANameDifferingOnlyByCase pins that a configuration cannot gain two servers that
+// resolve to one server at runtime. Lookups match a name without regard to case, so such a pair collapses
+// onto one entry, leaving one server unreachable and its process unmanaged.
+func TestAddServer_RefusesANameDifferingOnlyByCase(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		existing  []string
+		candidate string
+		expectErr string
+	}{
+		{
+			name:      "an exact duplicate",
+			existing:  []string{"github"},
+			candidate: "github",
+			expectErr: "duplicate server name",
+		},
+		{
+			name:      "differing only by case",
+			existing:  []string{"github"},
+			candidate: "GitHub",
+			expectErr: "duplicate server name",
+		},
+		{
+			name:      "differing only by case and whitespace",
+			existing:  []string{"GitHub"},
+			candidate: "  GITHUB  ",
+			expectErr: "duplicate server name",
+		},
+		{
+			name:      "genuinely distinct names",
+			existing:  []string{"GitHub", "GitLab"},
+			candidate: "time",
+			expectErr: "",
+		},
+		{
+			name:      "no existing servers",
+			existing:  nil,
+			candidate: "GitHub",
+			expectErr: "",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			cfg := &Config{configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml")}
+			for _, name := range tc.existing {
+				cfg.Servers = append(cfg.Servers, ServerEntry{
+					Name:    name,
+					Package: "uvx::example@1.0.0",
+				})
+			}
+
+			err := cfg.AddServer(ServerEntry{
+				Name:    tc.candidate,
+				Package: "uvx::other@1.0.0",
+			})
+
+			if tc.expectErr == "" {
+				require.NoError(t, err)
+				require.Len(t, cfg.Servers, len(tc.existing)+1)
+
+				return
+			}
+
+			require.Error(t, err)
+			require.Contains(t, err.Error(), tc.expectErr)
+			require.Len(t, cfg.Servers, len(tc.existing), "a refused entry must not reach the configuration")
+		})
+	}
+}
+
+// TestLoad_AcceptsNamesDifferingOnlyByCase pins that such a configuration can still be read. Every command
+// loads the configuration first, so refusing here would leave no command able to repair the pair.
+func TestLoad_AcceptsNamesDifferingOnlyByCase(t *testing.T) {
+	t.Parallel()
+
+	path := filepath.Join(t.TempDir(), ".mcpd.toml")
+	content := `[[servers]]
+name = "github"
+package = "uvx::example@1.0.0"
+
+[[servers]]
+name = "GitHub"
+package = "uvx::other@1.0.0"
+`
+	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
+
+	cfg, err := (&DefaultLoader{}).Load(path)
+	require.NoError(t, err)
+	require.Len(t, cfg.ListServers(), 2)
+
+	require.NoError(t, cfg.RemoveServer("GitHub"))
+	require.Len(t, cfg.ListServers(), 1)
+}
+
+// TestLoad_EscapesAControlCharacterInTheNameItReports pins that the duplicate error names the offending
+// entry as text, because a raw control character ends or overwrites the line the message is written on.
+func TestLoad_EscapesAControlCharacterInTheNameItReports(t *testing.T) {
+	t.Parallel()
+
+	tempFile := filepath.Join(t.TempDir(), ".mcpd.toml")
+	content := `
+[[servers]]
+  name = "github\n"
+  package = "uvx::official-github@1.0.0"
+
+[[servers]]
+  name = "github\n"
+  package = "uvx::other-github@9.9.9"
+`
+	require.NoError(t, os.WriteFile(tempFile, []byte(content), 0o600))
+
+	_, err := (&DefaultLoader{}).Load(tempFile)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), `duplicate server name 'github\n'`)
+}
+
+// TestLoad_RefusesOneServerNameHeldTwice pins that a configuration holding one server name twice is
+// refused, because every lookup would reach only the first of the two entries.
+func TestLoad_RefusesOneServerNameHeldTwice(t *testing.T) {
+	t.Parallel()
+
+	tempFile := filepath.Join(t.TempDir(), ".mcpd.toml")
+	content := `
+[[servers]]
+  name = "github"
+  package = "uvx::official-github@1.0.0"
+  tools = ["search_issues"]
+
+[[servers]]
+  name = "github"
+  package = "uvx::other-github@9.9.9"
+  tools = ["run_command"]
+`
+	require.NoError(t, os.WriteFile(tempFile, []byte(content), 0o600))
+
+	_, err := (&DefaultLoader{}).Load(tempFile)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "duplicate server name 'github'")
+}
+
+// TestRemoveServer_RemovesOneEntry pins that removing a server takes out the entry that was named and
+// no other, so a name held twice cannot take both entries with it.
+func TestRemoveServer_RemovesOneEntry(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers: []ServerEntry{
+			{Name: "github", Package: "x::official@1.0.0"},
+			{Name: "github", Package: "x::other@9.9.9"},
+		},
+	}
+
+	require.NoError(t, cfg.RemoveServer("github"))
+
+	require.Len(t, cfg.Servers, 1)
+}
+
+// TestUpdateServer_ReplacesTheEntryAndPersists pins that updating a server writes the replacement to the
+// configuration file.
+func TestUpdateServer_ReplacesTheEntryAndPersists(t *testing.T) {
+	t.Parallel()
+
+	tempFile := filepath.Join(t.TempDir(), ".mcpd.toml")
+	cfg := &Config{
+		configFilePath: tempFile,
+		Servers: []ServerEntry{
+			{Name: "github", Package: "x::github@1.0.0", Tools: []string{"search_issues"}},
+			{Name: "time", Package: "x::time@1.0.0", Tools: []string{"get_time"}},
+		},
+	}
+
+	updated := ServerEntry{Name: "github", Package: "x::github@1.0.0", Tools: []string{"list_repos"}}
+	require.NoError(t, cfg.UpdateServer(updated))
+
+	var loaded Config
+	_, err := toml.DecodeFile(tempFile, &loaded)
+	require.NoError(t, err)
+
+	require.Len(t, loaded.Servers, 2)
+	require.Equal(t, updated, loaded.Servers[0])
+	require.Equal(t, "time", loaded.Servers[1].Name)
+}
+
+// TestUpdateServer_KeepsAnEntrySharingOneNameKey pins that updating one of two entries whose names share
+// a key leaves the other in place.
+func TestUpdateServer_KeepsAnEntrySharingOneNameKey(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers: []ServerEntry{
+			{Name: "GitHub", Package: "x::official@1.0.0", Tools: []string{"search_issues"}},
+			{Name: "github", Package: "x::other@9.9.9", Tools: []string{"run_command"}},
+		},
+	}
+
+	updated := ServerEntry{Name: "GitHub", Package: "x::official@1.0.0", Tools: []string{"list_repos"}}
+	require.NoError(t, cfg.UpdateServer(updated))
+
+	require.Len(t, cfg.Servers, 2)
+	require.Equal(t, updated, cfg.Servers[0])
+	require.Equal(t, "github", cfg.Servers[1].Name)
+	require.Equal(t, []string{"run_command"}, cfg.Servers[1].Tools)
+}
+
+// TestUpdateServer_MatchesWithoutRegardToCase pins that an update reaches the entry the configuration
+// holds, whatever case the caller supplies.
+func TestUpdateServer_MatchesWithoutRegardToCase(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers:        []ServerEntry{{Name: "github", Package: "x::github@1.0.0"}},
+	}
+
+	require.NoError(t, cfg.UpdateServer(ServerEntry{Name: " GitHub ", Package: "x::github@2.0.0"}))
+
+	require.Len(t, cfg.Servers, 1)
+	require.Equal(t, "x::github@2.0.0", cfg.Servers[0].Package)
+}
+
+// TestUpdateServer_ErrorsIfNotFound pins that updating a server the configuration does not hold reports
+// an error rather than adding it.
+func TestUpdateServer_ErrorsIfNotFound(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers:        []ServerEntry{{Name: "time", Package: "x::time@1.0.0"}},
+	}
+
+	err := cfg.UpdateServer(ServerEntry{Name: "github", Package: "x::github@1.0.0"})
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "server 'github' not found in config")
+	require.Len(t, cfg.Servers, 1)
+	require.Equal(t, "time", cfg.Servers[0].Name)
+}
+
+// TestUpdateServer_KeepsTheEntryWhenTheReplacementIsNotValid pins that a refused replacement leaves the
+// configuration as it was.
+func TestUpdateServer_KeepsTheEntryWhenTheReplacementIsNotValid(t *testing.T) {
+	t.Parallel()
+
+	original := ServerEntry{Name: "github", Package: "x::github@1.0.0"}
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers:        []ServerEntry{original},
+	}
+
+	require.Error(t, cfg.UpdateServer(ServerEntry{Name: "github", Package: "  "}))
+
+	require.Len(t, cfg.Servers, 1)
+	require.Equal(t, original, cfg.Servers[0])
+}
+
+// TestRemoveServer_LeavesTheGivenSliceIntact pins that removing a server does not disturb the slice the
+// configuration was built from, which a caller may still hold.
+func TestRemoveServer_LeavesTheGivenSliceIntact(t *testing.T) {
+	t.Parallel()
+
+	servers := []ServerEntry{
+		{Name: "github", Package: "x::github@1.0.0"},
+		{Name: "time", Package: "x::time@1.0.0"},
+	}
+	original := slices.Clone(servers)
+
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers:        servers,
+	}
+
+	require.NoError(t, cfg.RemoveServer("github"))
+
+	require.Equal(t, original, servers)
+}
+
+// TestUpdateServer_LeavesTheGivenSliceIntact pins that updating a server does not disturb the slice the
+// configuration was built from, which a caller may still hold.
+func TestUpdateServer_LeavesTheGivenSliceIntact(t *testing.T) {
+	t.Parallel()
+
+	servers := []ServerEntry{
+		{Name: "github", Package: "x::github@1.0.0", Tools: []string{"search_issues"}},
+		{Name: "time", Package: "x::time@1.0.0"},
+	}
+	original := slices.Clone(servers)
+
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers:        servers,
+	}
+
+	require.NoError(t, cfg.UpdateServer(ServerEntry{
+		Name:    "github",
+		Package: "x::github@2.0.0",
+		Tools:   []string{"list_repos"},
+	}))
+
+	require.Equal(t, original, servers)
+}
+
+// TestRemoveServer_SelectsAnEntryNamedExactly pins that an entry whose stored name carries surrounding
+// whitespace can be named, so a hand-written configuration stays repairable.
+func TestRemoveServer_SelectsAnEntryNamedExactly(t *testing.T) {
+	t.Parallel()
+
+	cfg := &Config{
+		configFilePath: filepath.Join(t.TempDir(), ".mcpd.toml"),
+		Servers: []ServerEntry{
+			{Name: "github", Package: "x::official@1.0.0"},
+			{Name: " github", Package: "x::other@9.9.9"},
+		},
+	}
+
+	require.NoError(t, cfg.RemoveServer(" github"))
+
+	require.Len(t, cfg.Servers, 1)
+	require.Equal(t, "github", cfg.Servers[0].Name)
+}
+
+// TestServer pins how a supplied server name selects an entry, as every caller relies on one rule.
+func TestServer(t *testing.T) {
+	t.Parallel()
+
+	servers := []ServerEntry{
+		{
+			Name:    "GitHub",
+			Package: "uvx::a@1.0.0",
+		},
+		{
+			Name:    "github",
+			Package: "uvx::b@1.0.0",
+		},
+		{
+			Name:    " padded",
+			Package: "uvx::c@1.0.0",
+		},
+		{
+			Name:    "padded",
+			Package: "uvx::d@1.0.0",
+		},
+		{
+			Name:    "time",
+			Package: "uvx::e@1.0.0",
+		},
+		{
+			Name:    "ctrl\n",
+			Package: "uvx::f@1.0.0",
+		},
+		{
+			Name:    "ctrl\r",
+			Package: "uvx::g@1.0.0",
+		},
+		{
+			Name:    "quote', 'forged",
+			Package: "uvx::h@1.0.0",
+		},
+		{
+			Name:    "QUOTE', 'FORGED",
+			Package: "uvx::i@1.0.0",
+		},
+	}
+
+	tests := []struct {
+		name          string
+		supplied      string
+		expectedIndex int
+		expectedError string
+	}{
+		{
+			name:          "a name held exactly selects its own entry",
+			supplied:      "github",
+			expectedIndex: 1,
+		},
+		{
+			name:          "the other name held exactly selects the other entry",
+			supplied:      "GitHub",
+			expectedIndex: 0,
+		},
+		{
+			name:          "a stored name keeping whitespace is selected by that name",
+			supplied:      " padded",
+			expectedIndex: 2,
+		},
+		{
+			name:          "the trimmed sibling of a stored name keeping whitespace selects its own entry",
+			supplied:      "padded",
+			expectedIndex: 3,
+		},
+		{
+			name:          "a padded name two entries hold under one key selects the one named exactly",
+			supplied:      "  github  ",
+			expectedIndex: 1,
+		},
+		{
+			name:          "a name no entry holds exactly is matched without regard to case",
+			supplied:      "TIME",
+			expectedIndex: 4,
+		},
+		{
+			name:          "a name no entry holds exactly is matched without regard to whitespace",
+			supplied:      "  time  ",
+			expectedIndex: 4,
+		},
+		{
+			name:          "a name two entries hold under one key is refused",
+			supplied:      "GITHUB",
+			expectedError: "server 'GITHUB' matches more than one entry: 'GitHub', 'github', so name one of them exactly",
+		},
+		{
+			// NOTE: The candidates are quoted, or the entry keeping whitespace reads the same as its sibling.
+			name:          "a candidate keeping whitespace is reported as the entry holds it",
+			supplied:      "PADDED",
+			expectedError: "server 'PADDED' matches more than one entry: ' padded', 'padded', so name one of them exactly",
+		},
+		{
+			// NOTE: A control character is escaped, or it breaks the line the message is written on and
+			// the candidates cannot be read.
+			name:          "a candidate holding a control character is reported escaped",
+			supplied:      "ctrl",
+			expectedError: `server 'ctrl' matches more than one entry: 'ctrl\n', 'ctrl\r', so name one of them exactly`,
+		},
+		{
+			// NOTE: The quote a name holds is escaped, or two entries read as four candidates and none of
+			// the four can be named exactly.
+			name:          "a candidate holding a quote cannot read as two candidates",
+			supplied:      "Quote', 'Forged",
+			expectedError: `server 'Quote\', \'Forged' matches more than one entry: 'QUOTE\', \'FORGED', 'quote\', \'forged', so name one of them exactly`,
+		},
+		{
+			name:          "a name no entry holds is reported",
+			supplied:      "absent",
+			expectedError: "server 'absent' not found in configuration",
+		},
+		{
+			name:          "an empty name is refused",
+			supplied:      "   ",
+			expectedError: "server name cannot be empty",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			entry, err := Server(servers, tc.supplied)
+
+			if tc.expectedError != "" {
+				require.EqualError(t, err, tc.expectedError)
+				require.Equal(t, ServerEntry{}, entry)
+
+				return
+			}
+
+			require.NoError(t, err)
+			require.Equal(t, servers[tc.expectedIndex], entry)
+		})
+	}
 }

@@ -43,8 +43,9 @@ func NewSetCmd(baseCmd *cmd.BaseCmd, opt ...options.CmdOption) (*cobra.Command, 
 }
 
 func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return fmt.Errorf("server-name is required")
 	}
 
@@ -67,7 +68,8 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 
 	server, exists := cfg.Get(serverName)
 	if !exists {
-		server.Name = serverName
+		// NOTE: A new entry is stored under the trimmed name, so it is named that way here to report it.
+		server.Name = strings.TrimSpace(serverName)
 	}
 
 	// Ensure the map is initialized, in case it didn't exist before.
@@ -82,13 +84,13 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 
 	res, err := cfg.Upsert(server)
 	if err != nil {
-		return fmt.Errorf("error setting environment variables for server '%s': %w", serverName, err)
+		return fmt.Errorf("error setting environment variables for server '%s': %w", server.Name, err)
 	}
 
 	if _, err := fmt.Fprintf(
 		cmd.OutOrStdout(),
 		"✓ Environment variables set for server '%s' (operation: %s): %v\n",
-		serverName,
+		server.Name,
 		string(res),
 		slices.Collect(maps.Keys(envMap)),
 	); err != nil {

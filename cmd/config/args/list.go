@@ -40,9 +40,10 @@ func NewListCmd(baseCmd *cmd.BaseCmd, opt ...options.CmdOption) (*cobra.Command,
 	return cobraCmd, nil
 }
 
-func (c *ListCmd) run(_ *cobra.Command, args []string) error {
-	serverName := strings.TrimSpace(args[0])
-	if serverName == "" {
+func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
+	// NOTE: The name is passed on untrimmed, so a stored key keeping whitespace can be named exactly.
+	serverName := args[0]
+	if strings.TrimSpace(serverName) == "" {
 		return fmt.Errorf("server-name is required")
 	}
 
@@ -56,14 +57,24 @@ func (c *ListCmd) run(_ *cobra.Command, args []string) error {
 		return fmt.Errorf("server '%s' not found in configuration", serverName)
 	}
 
-	fmt.Printf("Arguments for '%s':\n", serverName)
+	out := cmd.OutOrStdout()
+
+	if _, err := fmt.Fprintf(out, "Arguments for '%s':\n", server.Name); err != nil {
+		return fmt.Errorf("failed to write output: %w", err)
+	}
+
 	if len(server.Args) == 0 {
-		fmt.Println("  (No arguments set)")
+		if _, err := fmt.Fprintln(out, "  (No arguments set)"); err != nil {
+			return fmt.Errorf("failed to write output: %w", err)
+		}
+
 		return nil
 	}
 
 	for _, arg := range server.Args {
-		fmt.Printf("  %s\n", arg)
+		if _, err := fmt.Fprintf(out, "  %s\n", arg); err != nil {
+			return fmt.Errorf("failed to write output: %w", err)
+		}
 	}
 
 	return nil

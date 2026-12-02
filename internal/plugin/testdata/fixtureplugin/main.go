@@ -33,14 +33,20 @@
 //     descendant without inherited stdout/stderr.
 //   - modeGracefulWithEscapedDescendant: exits 0 on Stop and leaves an escaped
 //     descendant holding stdout/stderr open.
+//   - modeChildServes: starts a child in the same process group. The child
+//     listens and serves a healthy plugin, and the parent waits for it.
 //
 // Setting the FIXTURE_DESCENDANT_BLOCK env var makes the binary skip plugin
 // serving entirely and just block forever: this is how the forked descendant
 // behaves, and it is set only on that child's own environment.
+//
+// Setting the FIXTURE_SERVE_CHILD env var makes the binary serve a healthy
+// plugin. The serving child of modeChildServes has it.
 package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"os"
@@ -61,6 +67,7 @@ const (
 	modeHealthyWithEscapedDescendant  = "healthy-with-escaped-descendant"
 	modeGracefulWithDescendant        = "graceful-with-descendant"
 	modeGracefulWithEscapedDescendant = "graceful-with-escaped-descendant"
+	modeChildServes                   = "child-serves"
 )
 
 // mode selects the fixture's behaviour. It is set at build time via
@@ -131,6 +138,12 @@ func main() {
 
 	plugin := &fixturePlugin{}
 
+	// The serving child of modeChildServes lands here.
+	if os.Getenv("FIXTURE_SERVE_CHILD") == "1" {
+		serve(plugin)
+		return
+	}
+
 	switch mode {
 	case modeHealthy:
 	case modeConfigureFail:
@@ -150,13 +163,43 @@ func main() {
 	case modeGracefulWithEscapedDescendant:
 		startBlockingDescendant(true, true)
 		plugin.exitOnStop = true
+	case modeChildServes:
+		os.Exit(runServingChild())
 	default:
 		log.Fatalf("fixtureplugin: unknown mode %q (build with -ldflags \"-X main.mode=<mode>\")", mode)
 	}
 
+	serve(plugin)
+}
+
+// serve serves plugin on the address in the command-line flags.
+func serve(plugin *fixturePlugin) {
 	if err := mcpdpluginsv1.Serve(plugin); err != nil {
 		log.Fatal(err)
 	}
+}
+
+// runServingChild starts a copy of this binary with the same arguments and
+// FIXTURE_SERVE_CHILD=1, waits for it, and returns its exit code.
+func runServingChild() int {
+	self, err := os.Executable()
+	if err != nil {
+		log.Fatal(err)
+	}
+
+	cmd := exec.Command(self, os.Args[1:]...)
+	cmd.Env = append(os.Environ(), "FIXTURE_SERVE_CHILD=1")
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+
+	if err := cmd.Run(); err != nil {
+		var exitErr *exec.ExitError
+		if errors.As(err, &exitErr) {
+			return exitErr.ExitCode()
+		}
+		log.Fatal(err)
+	}
+	return 0
 }
 
 // spawnBlockingDescendant forks a copy of this binary that inherits the

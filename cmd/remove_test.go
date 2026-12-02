@@ -14,6 +14,44 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/flags"
 )
 
+func TestRemoveCmd_RemovesTheEntryNamedExactly(t *testing.T) {
+	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
+	require.NoError(t, err)
+	require.NoError(t, tempFile.Close())
+
+	initialContent := `[[servers]]
+name = " padded"
+package = "modelcontextprotocol/padded@latest"
+
+[[servers]]
+name = "padded"
+package = "modelcontextprotocol/padded@latest"
+`
+	require.NoError(t, os.WriteFile(tempFile.Name(), []byte(initialContent), 0o644))
+
+	output := &bytes.Buffer{}
+
+	c, err := NewRemoveCmd(&cmd.BaseCmd{})
+	require.NoError(t, err)
+	c.SetOut(output)
+	c.SetErr(output)
+	c.SetArgs([]string{" padded"})
+
+	previousConfigFile := flags.ConfigFile
+	defer func() { flags.ConfigFile = previousConfigFile }()
+	flags.ConfigFile = tempFile.Name()
+
+	require.NoError(t, c.Execute())
+
+	var parsed config.Config
+	_, err = toml.DecodeFile(tempFile.Name(), &parsed)
+	require.NoError(t, err)
+
+	// NOTE: Asserting the surviving name is what fails if the entry named exactly is not the one removed.
+	require.Len(t, parsed.Servers, 1)
+	require.Equal(t, "padded", parsed.Servers[0].Name)
+}
+
 func TestRemoveServer(t *testing.T) {
 	tests := []struct {
 		name               string

@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bytes"
+	"fmt"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -15,6 +16,7 @@ type mockConfigForRemove struct {
 	servers   []config.ServerEntry
 	addErr    error
 	removeErr error
+	updateErr error
 }
 
 func (m *mockConfigForRemove) AddServer(entry config.ServerEntry) error {
@@ -38,6 +40,24 @@ func (m *mockConfigForRemove) RemoveServer(name string) error {
 	return nil
 }
 
+// UpdateServer replaces the entry it resolves and reports a name it does not hold, as the real config
+// does.
+func (m *mockConfigForRemove) UpdateServer(entry config.ServerEntry) error {
+	if m.updateErr != nil {
+		return m.updateErr
+	}
+
+	for i, s := range m.servers {
+		if s.Name == entry.Name {
+			m.servers[i] = entry
+
+			return nil
+		}
+	}
+
+	return fmt.Errorf("server '%s' not found in config", entry.Name)
+}
+
 func (m *mockConfigForRemove) ListServers() []config.ServerEntry {
 	return m.servers
 }
@@ -53,6 +73,35 @@ type mockLoaderForRemove struct {
 
 func (m *mockLoaderForRemove) Load(_ string) (config.Modifier, error) {
 	return m.cfg, m.err
+}
+
+func TestRemoveCmd_MatchesAServerNameWithoutRegardToCase(t *testing.T) {
+	t.Parallel()
+
+	cfg := &mockConfigForRemove{
+		servers: []config.ServerEntry{
+			{
+				Name:  "test-server",
+				Tools: []string{"tool1", "tool2"},
+			},
+		},
+	}
+
+	removeCmd, err := NewRemoveCmd(&cmd.BaseCmd{}, cmdopts.WithConfigLoader(&mockLoaderForRemove{cfg: cfg}))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	removeCmd.SetOut(&out)
+	removeCmd.SetErr(&out)
+
+	err = removeCmd.RunE(removeCmd, []string{"Test-Server", "tool1"})
+	require.NoError(t, err)
+
+	// The entry the lookup found is the entry rewritten, so the server is not duplicated.
+	require.Len(t, cfg.servers, 1)
+	require.Equal(t, "test-server", cfg.servers[0].Name)
+	require.Equal(t, []string{"tool2"}, cfg.servers[0].Tools)
+	require.Contains(t, out.String(), "✓ Tools removed for server 'test-server'")
 }
 
 func TestRemoveCmd_RemoveAllTools(t *testing.T) {
@@ -125,4 +174,105 @@ func TestRemoveCmd_RemoveAllTools(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestRemoveCmd_ChangesTheEntryNamedExactly pins that a name one entry holds exactly removes a tool from
+// that entry, in a configuration that holds two names sharing one key.
+func TestRemoveCmd_ChangesTheEntryNamedExactly(t *testing.T) {
+	t.Parallel()
+
+	cfg := &mockConfigForRemove{
+		servers: []config.ServerEntry{
+			{
+				Name:    "GitHub",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"shared", "keptA"},
+			},
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"shared", "keptB"},
+			},
+		},
+	}
+
+	removeCmd, err := NewRemoveCmd(&cmd.BaseCmd{}, cmdopts.WithConfigLoader(&mockLoaderForRemove{cfg: cfg}))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	removeCmd.SetOut(&out)
+	removeCmd.SetErr(&out)
+
+	require.NoError(t, removeCmd.RunE(removeCmd, []string{"github", "shared"}))
+
+	tools := map[string][]string{}
+	for _, srv := range cfg.servers {
+		tools[srv.Name] = srv.Tools
+	}
+
+	require.Equal(t, []string{"keptB"}, tools["github"])
+
+	// NOTE: Asserting the sibling is what fails if the fixture stops holding two names sharing one key,
+	// so this test states no separate precondition.
+	require.Equal(t, []string{"shared", "keptA"}, tools["GitHub"])
+}
+
+// TestRemoveCmd_RefusesANameTwoEntriesHold pins that a name neither entry holds exactly is refused and
+// names both entries, rather than changing one of them.
+func TestRemoveCmd_RefusesANameTwoEntriesHold(t *testing.T) {
+	t.Parallel()
+
+	cfg := &mockConfigForRemove{
+		servers: []config.ServerEntry{
+			{
+				Name:    "GitHub",
+				Package: "uvx::a@1.0.0",
+				Tools:   []string{"shared", "keptA"},
+			},
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"shared", "keptB"},
+			},
+		},
+	}
+
+	removeCmd, err := NewRemoveCmd(&cmd.BaseCmd{}, cmdopts.WithConfigLoader(&mockLoaderForRemove{cfg: cfg}))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	removeCmd.SetOut(&out)
+	removeCmd.SetErr(&out)
+
+	err = removeCmd.RunE(removeCmd, []string{"GITHUB", "shared"})
+	require.EqualError(t, err,
+		"server 'GITHUB' matches more than one entry: 'GitHub', 'github', so name one of them exactly")
+	require.Equal(t, []string{"shared", "keptA"}, cfg.servers[0].Tools)
+	require.Equal(t, []string{"shared", "keptB"}, cfg.servers[1].Tools)
+}
+
+// TestRemoveCmd_ReportsANameNoEntryHolds pins that naming a server the configuration does not hold is an
+// error, so the command does not report success for work it did not do.
+func TestRemoveCmd_ReportsANameNoEntryHolds(t *testing.T) {
+	t.Parallel()
+
+	cfg := &mockConfigForRemove{
+		servers: []config.ServerEntry{
+			{
+				Name:    "github",
+				Package: "uvx::b@1.0.0",
+				Tools:   []string{"shared"},
+			},
+		},
+	}
+
+	removeCmd, err := NewRemoveCmd(&cmd.BaseCmd{}, cmdopts.WithConfigLoader(&mockLoaderForRemove{cfg: cfg}))
+	require.NoError(t, err)
+
+	var out bytes.Buffer
+	removeCmd.SetOut(&out)
+	removeCmd.SetErr(&out)
+
+	err = removeCmd.RunE(removeCmd, []string{"absent", "shared"})
+	require.EqualError(t, err, "server 'absent' not found in configuration")
 }

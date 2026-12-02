@@ -24,7 +24,6 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/cmd"
 	"github.com/mozilla-ai/mcpd/internal/contracts"
 	"github.com/mozilla-ai/mcpd/internal/domain"
-	"github.com/mozilla-ai/mcpd/internal/filter"
 	"github.com/mozilla-ai/mcpd/internal/plugin"
 	"github.com/mozilla-ai/mcpd/internal/runtime"
 )
@@ -141,7 +140,7 @@ func NewDaemon(deps Dependencies, opt ...Option) (*Daemon, error) {
 		return nil, fmt.Errorf("invalid options: %w", err)
 	}
 
-	var serverNames []string // Track server names for server health tracker creation.
+	var serverNames []domain.ServerName // Track server names for server health tracker creation.
 	var validateErrs error
 	for _, srv := range deps.RuntimeServers {
 		serverNames = append(serverNames, srv.Name())
@@ -234,23 +233,26 @@ func (d *Daemon) StartAndManage(ctx context.Context) error {
 // (nil if all servers start successfully).
 func (d *Daemon) startMCPServers(ctx context.Context) error {
 	errs := make([]error, 0, len(d.runtimeServers))
-	mu := sync.Mutex{}
-	runGroup, runCtx := errgroup.WithContext(ctx)
+	var mu sync.Mutex
+
+	// NOTE: This join must not derive a context. startMCPServer hands the context it
+	// receives to goroutines that outlive startup, and a derived one is canceled here.
+	var wg sync.WaitGroup
 
 	for _, s := range d.runtimeServers {
-		s := s
-		runGroup.Go(func() error {
-			if err := d.startMCPServer(runCtx, s); err != nil {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+
+			if err := d.startMCPServer(ctx, s); err != nil {
 				mu.Lock()
 				errs = append(errs, fmt.Errorf("%s: %w", s.Name(), err))
 				mu.Unlock()
 			}
-			// Since errors are collected, return nil to prevent context cancellation.
-			return nil
-		})
+		}()
 	}
 
-	_ = runGroup.Wait()
+	wg.Wait()
 	if len(errs) > 0 {
 		return errors.Join(errs...)
 	}
@@ -278,7 +280,7 @@ func (d *Daemon) startMCPServer(ctx context.Context, server runtime.Server) erro
 		)
 	}
 
-	logger := d.logger.Named("mcp").Named(server.Name())
+	logger := d.logger.Named("mcp").Named(server.Name().String())
 
 	pkg := server.PackageName()
 	ver := server.PackageVersion()
@@ -351,15 +353,26 @@ func (d *Daemon) startMCPServer(ctx context.Context, server runtime.Server) erro
 			default:
 				line, err := reader.ReadString('\n')
 				if ctx.Err() != nil {
-					// Context canceled — probably shutting down, don't log the I/O error
+					// The daemon is shutting down. The line already read is still
+					// worth logging, unlike the I/O error that comes with it.
+					parseAndLogMCPMessage(logger, line)
+
 					return
 				}
-				if err != nil && err != io.EOF {
+				if err != nil && !errors.Is(err, io.EOF) {
 					logger.Error("Error reading stderr", "error", err)
 					return
 				}
 
+				// A final line without a trailing newline arrives alongside the EOF,
+				// so it is logged before the loop ends.
 				parseAndLogMCPMessage(logger, line)
+
+				// NOTE: The reader returns EOF without blocking once the stream is
+				// done, so the loop would spin rather than park.
+				if errors.Is(err, io.EOF) {
+					return
+				}
 			}
 		}
 	}(ctx, logger, stderr)
@@ -389,7 +402,7 @@ func (d *Daemon) startMCPServer(ctx context.Context, server runtime.Server) erro
 	)
 
 	// Store and track the client.
-	d.clientManager.Add(server.Name(), stdioClient, server.Tools)
+	d.clientManager.Add(server.Name(), stdioClient, server.AllowedTools())
 	d.healthTracker.Add(server.Name())
 
 	logger.Info("Ready!")
@@ -427,7 +440,7 @@ func (d *Daemon) healthCheckLoop(ctx context.Context, interval time.Duration, ma
 }
 
 // pingServer attempts to ping a named registered MCP server and updates the MCPHealthMonitor with the result.
-func (d *Daemon) pingServer(ctx context.Context, name string) error {
+func (d *Daemon) pingServer(ctx context.Context, name domain.ServerName) error {
 	// Early exit if context is already cancelled.
 	select {
 	case <-ctx.Done():
@@ -594,6 +607,18 @@ func normalizeLogLevel(level string) hclog.Level {
 	}
 }
 
+// serversByNameKey indexes servers by their name's key, so two configurations can be compared without
+// regard to case. Each server keeps the name it was configured with.
+func serversByNameKey(servers []runtime.Server) map[string]*runtime.Server {
+	indexed := make(map[string]*runtime.Server, len(servers))
+
+	for _, srv := range servers {
+		indexed[srv.Name().Key()] = &srv
+	}
+
+	return indexed
+}
+
 // closeAllClients gracefully closes all managed clients with individual timeouts.
 // It closes all clients concurrently and waits for all to complete or timeout.
 func (d *Daemon) closeAllClients() {
@@ -627,7 +652,7 @@ func (d *Daemon) closeAllClients() {
 
 // closeClientWithTimeout closes a single client with a timeout.
 // Returns true if the client closed successfully, false if it timed out.
-func (d *Daemon) closeClientWithTimeout(name string, c client.MCPClient, timeout time.Duration) bool {
+func (d *Daemon) closeClientWithTimeout(name domain.ServerName, c client.MCPClient, timeout time.Duration) bool {
 	d.logger.Info(fmt.Sprintf("Closing client %s", name))
 
 	done := make(chan struct{})
@@ -676,33 +701,21 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 		return fmt.Errorf("server validation failed: %w", validateErrs)
 	}
 
-	existing := make(map[string]*runtime.Server)
-	for _, srv := range d.runtimeServers {
-		normalizedName := filter.NormalizeString(srv.Name())
-		srvCopy := srv // Create a copy to get pointer
-		srv.ServerEntry.Name = normalizedName
-		existing[normalizedName] = &srvCopy
-	}
-
-	incoming := make(map[string]*runtime.Server, len(newServers))
-	for _, srv := range newServers {
-		normalizedName := filter.NormalizeString(srv.Name())
-		srvCopy := srv // Create a copy to get pointer
-		srv.ServerEntry.Name = normalizedName
-		incoming[normalizedName] = &srvCopy
-	}
+	existing := serversByNameKey(d.runtimeServers)
+	incoming := serversByNameKey(newServers)
 
 	// Categorize changes.
-	var toRemove []string
+	var toRemove []domain.ServerName
 	var toAdd []*runtime.Server
 	var toUpdateTools []*runtime.Server
 	var toRestart []*runtime.Server
 	var unchangedCount int
 
 	// Find servers to remove (in current but not in new).
-	for name := range existing {
-		if _, exists := incoming[name]; !exists {
-			toRemove = append(toRemove, name)
+	// The configured name is collected rather than the key, because it is the name that gets reported.
+	for key, srv := range existing {
+		if _, exists := incoming[key]; !exists {
+			toRemove = append(toRemove, srv.Name())
 		}
 	}
 
@@ -744,7 +757,7 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 
 	// Update tools for servers with tools-only changes.
 	for _, srv := range toUpdateTools {
-		if err := d.clientManager.UpdateTools(srv.Name(), srv.Tools); err != nil {
+		if err := d.clientManager.UpdateTools(srv.Name(), srv.AllowedTools()); err != nil {
 			d.logger.Error("Failed to update tools", "server", srv.Name(), "error", err)
 			errs = append(errs, fmt.Errorf("update-tools %s: %w", srv.Name(), err))
 		} else {
@@ -792,7 +805,7 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 
 // stopMCPServer gracefully stops a single MCP server and removes it from tracking
 // once the client closes. A timeout leaves the server tracked so its close can be retried.
-func (d *Daemon) stopMCPServer(name string) error {
+func (d *Daemon) stopMCPServer(name domain.ServerName) error {
 	d.logger.Info("Stopping MCP server", "server", name)
 
 	c, ok := d.clientManager.Client(name)
