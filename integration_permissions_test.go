@@ -3,6 +3,7 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -44,16 +45,24 @@ func TestExecutionContextPermissions(t *testing.T) {
 	info, err := os.Stat(configPath)
 	require.NoError(t, err)
 	require.False(t, info.IsDir())
-	require.Equal(t, perms.SecureFile, info.Mode().Perm(),
-		"Execution context file should be created with secure permissions (0600)")
+	requireMode(
+		t,
+		perms.SecureFile,
+		info,
+		"Execution context file should be created with secure permissions (0600)",
+	)
 
 	// Verify the parent directory has secure permissions.
 	parentDir := filepath.Dir(configPath)
 	parentInfo, err := os.Stat(parentDir)
 	require.NoError(t, err)
 	require.True(t, parentInfo.IsDir())
-	require.Equal(t, perms.SecureDir, parentInfo.Mode().Perm(),
-		"Execution context directory should have secure permissions (0700)")
+	requireMode(
+		t,
+		perms.SecureDir,
+		parentInfo,
+		"Execution context directory should have secure permissions (0700)",
+	)
 }
 
 // TestConfigFilePermissions verifies that configuration files
@@ -73,8 +82,12 @@ func TestConfigFilePermissions(t *testing.T) {
 	info, err := os.Stat(configPath)
 	require.NoError(t, err)
 	require.False(t, info.IsDir())
-	require.Equal(t, perms.RegularFile, info.Mode().Perm(),
-		"Configuration file should be created with regular permissions (0644)")
+	requireMode(
+		t,
+		perms.RegularFile,
+		info,
+		"Configuration file should be created with regular permissions (0644)",
+	)
 }
 
 // TestCacheDirectoryPermissions verifies that cache directories
@@ -100,8 +113,12 @@ func TestCacheDirectoryPermissions(t *testing.T) {
 	info, err := os.Stat(cacheDir)
 	require.NoError(t, err)
 	require.True(t, info.IsDir())
-	require.Equal(t, perms.RegularDir, info.Mode().Perm(),
-		"Cache directory should be created with regular permissions (0755)")
+	requireMode(
+		t,
+		perms.RegularDir,
+		info,
+		"Cache directory should be created with regular permissions (0755)",
+	)
 }
 
 // TestDotEnvFilePermissions verifies that exported dotenv files
@@ -134,8 +151,7 @@ func TestDotEnvFilePermissions(t *testing.T) {
 	info, err := os.Stat(dotenvPath)
 	require.NoError(t, err)
 	require.False(t, info.IsDir())
-	require.Equal(t, perms.RegularFile, info.Mode().Perm(),
-		"Exported dotenv file should have regular permissions (0644)")
+	requireMode(t, perms.RegularFile, info, "Exported dotenv file should have regular permissions (0644)")
 }
 
 // TestLogFilePermissions verifies that log files
@@ -160,8 +176,7 @@ func TestLogFilePermissions(t *testing.T) {
 	info, err := os.Stat(logPath)
 	require.NoError(t, err)
 	require.False(t, info.IsDir())
-	require.Equal(t, perms.RegularFile, info.Mode().Perm(),
-		"Log file should be created with regular permissions (0644)")
+	requireMode(t, perms.RegularFile, info, "Log file should be created with regular permissions (0644)")
 }
 
 // TestPermissionConsistency verifies that different types of files
@@ -215,8 +230,7 @@ func TestPermissionConsistency(t *testing.T) {
 			// Verify permissions are as expected.
 			info, err := os.Stat(fileInfo.path)
 			require.NoError(t, err)
-			require.Equal(t, fileInfo.perm, info.Mode().Perm(),
-				"%s should have correct permissions", fileInfo.description)
+			requireMode(t, fileInfo.perm, info, "%s should have correct permissions", fileInfo.description)
 
 			// Verify security classification is correct.
 			if fileInfo.isSecure {
@@ -270,8 +284,7 @@ func TestDirectoryPermissionConsistency(t *testing.T) {
 			info, err := os.Stat(dirInfo.path)
 			require.NoError(t, err)
 			require.True(t, info.IsDir())
-			require.Equal(t, dirInfo.perm, info.Mode().Perm(),
-				"%s should have correct permissions", dirInfo.description)
+			requireMode(t, dirInfo.perm, info, "%s should have correct permissions", dirInfo.description)
 
 			// Verify security classification is correct.
 			if dirInfo.isSecure {
@@ -283,4 +296,17 @@ func TestDirectoryPermissionConsistency(t *testing.T) {
 			}
 		})
 	}
+}
+
+// requireMode asserts that the on-disk permission bits of info match expected.
+// The assertion is not applied where the platform does not enforce POSIX mode bits, so the
+// surrounding test still verifies that the file or directory was created.
+func requireMode(t *testing.T, expected os.FileMode, info os.FileInfo, msgAndArgs ...any) {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		return
+	}
+
+	require.Equal(t, expected, info.Mode().Perm(), msgAndArgs...)
 }

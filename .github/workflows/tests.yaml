@@ -22,5 +22,9 @@ jobs:
       - name: Install dependencies
         run: go mod download
 
+      # The test run is Linux-only, so the //go:build windows files are never compiled by it.
+      - name: Vet the Windows build
+        run: GOOS=windows go vet ./...
+
       - name: Run tests
         run: go test -race ./... -v

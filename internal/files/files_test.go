@@ -4,10 +4,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 
+	"github.com/mozilla-ai/mcpd/internal/files/filestest"
 	"github.com/mozilla-ai/mcpd/internal/perms"
 )
 
@@ -298,6 +300,7 @@ func TestEnsureAtLeastSecureDir(t *testing.T) {
 		{
 			name: "rejects directory with less restrictive permissions",
 			setup: func(t *testing.T) string {
+				skipWithoutPOSIXPermissions(t)
 				dir := filepath.Join(t.TempDir(), "less-restrictive")
 				require.NoError(t, os.Mkdir(dir, 0o755))
 				return dir
@@ -338,11 +341,12 @@ func TestEnsureAtLeastSecureDirWithNestedPaths(t *testing.T) {
 	info, err := os.Stat(nestedPath)
 	require.NoError(t, err)
 	require.True(t, info.IsDir())
-	require.True(t, isPermissionAcceptable(info.Mode().Perm(), perms.SecureDir))
+	testRequireDirPermissionAcceptable(t, info, perms.SecureDir)
 }
 
 func TestEnsureAtLeastSecureDirErrorMessages(t *testing.T) {
 	t.Parallel()
+	skipWithoutPOSIXPermissions(t)
 
 	tempDir := t.TempDir()
 	tooOpen := filepath.Join(tempDir, "too-open")
@@ -394,6 +398,7 @@ func TestEnsureAtLeastRegularDir(t *testing.T) {
 		{
 			name: "rejects directory with less restrictive permissions",
 			setup: func(t *testing.T) string {
+				skipWithoutPOSIXPermissions(t)
 				dir := filepath.Join(t.TempDir(), "less-restrictive")
 				// NOTE: os.Mkdir applies the process umask, so passing 0o777 does not guarantee
 				// world-writable permissions (e.g. 0o777 &^ 0o022 = 0o755 on most systems).
@@ -439,11 +444,12 @@ func TestEnsureAtLeastRegularDirWithNestedPaths(t *testing.T) {
 	info, err := os.Stat(nestedPath)
 	require.NoError(t, err)
 	require.True(t, info.IsDir())
-	require.True(t, isPermissionAcceptable(info.Mode().Perm(), perms.RegularDir))
+	testRequireDirPermissionAcceptable(t, info, perms.RegularDir)
 }
 
 func TestEnsureAtLeastRegularDirErrorMessages(t *testing.T) {
 	t.Parallel()
+	skipWithoutPOSIXPermissions(t)
 
 	tempDir := t.TempDir()
 	tooOpen := filepath.Join(tempDir, "too-open")
@@ -505,7 +511,7 @@ func TestDiscoverExecutables(t *testing.T) {
 		tempDir := t.TempDir()
 
 		// Create executable plugin.
-		execPath := filepath.Join(tempDir, "test-plugin")
+		execPath := filepath.Join(tempDir, filestest.ExecutableFileName("test-plugin"))
 		err := os.WriteFile(execPath, []byte("#!/bin/sh\necho test"), 0o755)
 		require.NoError(t, err)
 
@@ -521,7 +527,7 @@ func TestDiscoverExecutables(t *testing.T) {
 		tempDir := t.TempDir()
 
 		// Create executable.
-		execPath := filepath.Join(tempDir, "plugin")
+		execPath := filepath.Join(tempDir, filestest.ExecutableFileName("plugin"))
 		err := os.WriteFile(execPath, []byte("#!/bin/sh"), 0o755)
 		require.NoError(t, err)
 
@@ -543,12 +549,12 @@ func TestDiscoverExecutables(t *testing.T) {
 		tempDir := t.TempDir()
 
 		// Create visible executable.
-		visiblePath := filepath.Join(tempDir, "visible-plugin")
+		visiblePath := filepath.Join(tempDir, filestest.ExecutableFileName("visible-plugin"))
 		err := os.WriteFile(visiblePath, []byte("#!/bin/sh"), 0o755)
 		require.NoError(t, err)
 
 		// Create hidden executable.
-		hiddenPath := filepath.Join(tempDir, ".hidden-plugin")
+		hiddenPath := filepath.Join(tempDir, filestest.ExecutableFileName(".hidden-plugin"))
 		err = os.WriteFile(hiddenPath, []byte("#!/bin/sh"), 0o755)
 		require.NoError(t, err)
 
@@ -565,7 +571,7 @@ func TestDiscoverExecutables(t *testing.T) {
 		tempDir := t.TempDir()
 
 		// Create executable file.
-		execPath := filepath.Join(tempDir, "plugin")
+		execPath := filepath.Join(tempDir, filestest.ExecutableFileName("plugin"))
 		err := os.WriteFile(execPath, []byte("#!/bin/sh"), 0o755)
 		require.NoError(t, err)
 
@@ -591,7 +597,7 @@ func TestDiscoverExecutablesWithPaths(t *testing.T) {
 
 		// Create multiple executables.
 		for _, name := range []string{"plugin1", "plugin2", "plugin3"} {
-			path := filepath.Join(tempDir, name)
+			path := filepath.Join(tempDir, filestest.ExecutableFileName(name))
 			err := os.WriteFile(path, []byte("#!/bin/sh"), 0o755)
 			require.NoError(t, err)
 		}
@@ -607,8 +613,8 @@ func TestDiscoverExecutablesWithPaths(t *testing.T) {
 		require.Contains(t, executables, "plugin1")
 		require.Contains(t, executables, "plugin3")
 		require.NotContains(t, executables, "plugin2")
-		require.Equal(t, filepath.Join(tempDir, "plugin1"), executables["plugin1"])
-		require.Equal(t, filepath.Join(tempDir, "plugin3"), executables["plugin3"])
+		require.Equal(t, filepath.Join(tempDir, filestest.ExecutableFileName("plugin1")), executables["plugin1"])
+		require.Equal(t, filepath.Join(tempDir, filestest.ExecutableFileName("plugin3")), executables["plugin3"])
 	})
 
 	t.Run("nil allowed list includes all executables", func(t *testing.T) {
@@ -617,7 +623,7 @@ func TestDiscoverExecutablesWithPaths(t *testing.T) {
 		tempDir := t.TempDir()
 
 		// Create executables.
-		execPath := filepath.Join(tempDir, "plugin")
+		execPath := filepath.Join(tempDir, filestest.ExecutableFileName("plugin"))
 		err := os.WriteFile(execPath, []byte("#!/bin/sh"), 0o755)
 		require.NoError(t, err)
 
@@ -625,6 +631,34 @@ func TestDiscoverExecutablesWithPaths(t *testing.T) {
 		require.NoError(t, err)
 		require.Len(t, executables, 1)
 		require.Contains(t, executables, "plugin")
-		require.Equal(t, filepath.Join(tempDir, "plugin"), executables["plugin"])
+		require.Equal(t, filepath.Join(tempDir, filestest.ExecutableFileName("plugin")), executables["plugin"])
 	})
+}
+
+// testRequireDirPermissionAcceptable asserts that a directory's on-disk permissions satisfy required,
+// on platforms that enforce POSIX mode bits.
+func testRequireDirPermissionAcceptable(t *testing.T, info os.FileInfo, required os.FileMode) {
+	t.Helper()
+
+	if !posixPermsEnforced() {
+		return
+	}
+
+	require.True(t, isPermissionAcceptable(info.Mode().Perm(), required))
+}
+
+// posixPermsEnforced reports whether the current platform enforces POSIX permission mode bits.
+// Windows reports 0666 for every file and 0777 for every directory, whatever mode was requested.
+func posixPermsEnforced() bool {
+	return runtime.GOOS != "windows"
+}
+
+// skipWithoutPOSIXPermissions skips the test when the platform does not enforce POSIX mode bits.
+// Use it for tests whose premise needs them, such as creating a deliberately too-permissive directory.
+func skipWithoutPOSIXPermissions(t *testing.T) {
+	t.Helper()
+
+	if !posixPermsEnforced() {
+		t.Skip("POSIX permissions are not enforced on this platform")
+	}
 }
