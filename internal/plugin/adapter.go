@@ -15,6 +15,13 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/config"
 )
 
+// headerCarrier is a plugin message carrying a header set, which the contract holds in a single-value
+// field and a multi-value field together.
+type headerCarrier interface {
+	GetHeaders() map[string]string
+	GetHeaderValues() map[string]*pluginv1.HeaderValues
+}
+
 // GRPCAdapter adapts a gRPC plugin client to the Plugin interface.
 type GRPCAdapter struct {
 	client  pluginv1.PluginClient
@@ -106,7 +113,7 @@ func (a *GRPCAdapter) HandleRequest(ctx context.Context, req *HTTPRequest) (*HTT
 	resp := &HTTPResponse{
 		Continue:   grpcResp.Continue,
 		StatusCode: grpcResp.StatusCode,
-		Headers:    expandHeaders(grpcResp.Headers, grpcResp.HeaderValues),
+		Headers:    expandHeaders(grpcResp),
 		Body:       grpcResp.Body,
 	}
 
@@ -117,12 +124,10 @@ func (a *GRPCAdapter) HandleRequest(ctx context.Context, req *HTTPRequest) (*HTT
 	}
 
 	if mod := modifiedRequest(grpcResp); mod != nil {
-		sent := expandHeaders(grpcReq.Headers, grpcReq.HeaderValues)
-
 		resp.ModifiedRequest = &HTTPRequest{
 			Method:  mod.Method,
 			Path:    mod.Path,
-			Headers: changedHeaders(sent, mod.Headers, mod.HeaderValues),
+			Headers: changedHeaders(expandHeaders(grpcReq), mod),
 			Body:    mod.Body,
 		}
 	}
@@ -152,10 +157,9 @@ func (a *GRPCAdapter) HandleResponse(ctx context.Context, resp *HTTPResponse) (*
 	// is not a change. A plugin that stops the pipeline authored this response itself.
 	var headers http.Header
 	if grpcResult.Continue {
-		sent := expandHeaders(grpcResp.Headers, grpcResp.HeaderValues)
-		headers = changedHeaders(sent, grpcResult.Headers, grpcResult.HeaderValues)
+		headers = changedHeaders(expandHeaders(grpcResp), grpcResult)
 	} else {
-		headers = expandHeaders(grpcResult.Headers, grpcResult.HeaderValues)
+		headers = expandHeaders(grpcResult)
 	}
 
 	result := &HTTPResponse{
@@ -175,7 +179,7 @@ func (a *GRPCAdapter) HandleResponse(ctx context.Context, resp *HTTPResponse) (*
 		result.ModifiedRequest = &HTTPRequest{
 			Method:  mod.Method,
 			Path:    mod.Path,
-			Headers: expandHeaders(mod.Headers, mod.HeaderValues),
+			Headers: expandHeaders(mod),
 			Body:    mod.Body,
 		}
 	}
@@ -233,20 +237,37 @@ func headerValues(h http.Header) map[string]*pluginv1.HeaderValues {
 	return out
 }
 
-// expandHeaders returns the plugin wire format as an http.Header holding canonical names.
-// A name in values replaces the same name in single, because values carries every value that name
-// holds. An entry in values holding no values means the same as no entry.
+// expandHeaders returns the header set a plugin message carries as an http.Header holding canonical
+// names. A name the multi-value field holds replaces the same name in the single-value field, because
+// that field holds every value the name has.
 // Names are read in sorted order, so two spellings of one name resolve to the same value on every call.
-func expandHeaders(single map[string]string, values map[string]*pluginv1.HeaderValues) http.Header {
-	if len(single) == 0 && len(values) == 0 {
+func expandHeaders(m headerCarrier) http.Header {
+	single := m.GetHeaders()
+	listed := expandValues(m.GetHeaderValues())
+
+	if len(single) == 0 && len(listed) == 0 {
 		return nil
 	}
 
-	out := make(http.Header, len(single)+len(values))
+	out := make(http.Header, len(single)+len(listed))
 	for _, name := range slices.Sorted(maps.Keys(single)) {
 		out.Set(name, single[name])
 	}
 
+	maps.Copy(out, listed)
+
+	return out
+}
+
+// expandValues returns the multi-value field of a header set as an http.Header holding canonical names.
+// An entry holding no values means the same as no entry.
+// Names are read in sorted order, so two spellings of one name resolve to the same values on every call.
+func expandValues(values map[string]*pluginv1.HeaderValues) http.Header {
+	if len(values) == 0 {
+		return nil
+	}
+
+	out := make(http.Header, len(values))
 	for _, name := range slices.Sorted(maps.Keys(values)) {
 		if v := values[name].GetValues(); len(v) > 0 {
 			out[http.CanonicalHeaderKey(name)] = slices.Clone(v)
@@ -265,15 +286,9 @@ func expandHeaders(single map[string]string, values map[string]*pluginv1.HeaderV
 // repeated header to hold one value must give that name as a list of one. This reads a whole request a
 // plugin returned, where a change is inferred. A plugin that states its change declares it instead,
 // and nothing here applies to that.
-func changedHeaders(
-	sent http.Header,
-	single map[string]string,
-	values map[string]*pluginv1.HeaderValues,
-) http.Header {
-	out := expandHeaders(single, values)
-
-	// The names the reply gave as a list, read by the rule that decides which values it holds for them.
-	listed := expandHeaders(nil, values)
+func changedHeaders(sent http.Header, m headerCarrier) http.Header {
+	out := expandHeaders(m)
+	listed := expandValues(m.GetHeaderValues())
 
 	var changed http.Header
 
@@ -304,7 +319,7 @@ func requestChange(c *pluginv1.RequestChange) *Change {
 	return &Change{
 		Body:          c.GetBody(),
 		RemoveHeaders: c.GetRemoveHeaders(),
-		SetHeaders:    expandHeaders(nil, c.GetSetHeaders()),
+		SetHeaders:    expandValues(c.GetSetHeaders()),
 	}
 }
 
@@ -313,7 +328,7 @@ func responseChange(c *pluginv1.ResponseChange) *Change {
 	return &Change{
 		Body:          c.GetBody(),
 		RemoveHeaders: c.GetRemoveHeaders(),
-		SetHeaders:    expandHeaders(nil, c.GetSetHeaders()),
+		SetHeaders:    expandValues(c.GetSetHeaders()),
 		StatusCode:    c.StatusCode,
 	}
 }

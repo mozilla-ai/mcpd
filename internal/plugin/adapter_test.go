@@ -684,7 +684,9 @@ func TestChangedHeaders_ComparesANameInTheFormTheReplyGaveIt(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			require.Equal(t, tc.expected, changedHeaders(tc.sent, tc.single, tc.values))
+			reply := &pluginv1.HTTPResponse{Headers: tc.single, HeaderValues: tc.values}
+
+			require.Equal(t, tc.expected, changedHeaders(tc.sent, reply))
 		})
 	}
 }
