@@ -26,6 +26,10 @@ type stubPluginClient struct {
 	// echoResponseHeaders returns the response headers the plugin was given.
 	echoResponseHeaders bool
 
+	// echoSingleValueFieldOnly echoes the headers the plugin was given in the single-value field
+	// alone, as a plugin built against the older contract can.
+	echoSingleValueFieldOnly bool
+
 	// extraRequestHeaders are added to the modified request the plugin returns.
 	extraRequestHeaders map[string]string
 
@@ -171,7 +175,9 @@ func (s *stubPluginClient) HandleRequest(
 			mod.Headers[name] = value
 		}
 
-		mod.HeaderValues = cloneHeaderValues(in.HeaderValues)
+		if !s.echoSingleValueFieldOnly {
+			mod.HeaderValues = cloneHeaderValues(in.HeaderValues)
+		}
 	}
 	for name, value := range s.extraRequestHeaders {
 		mod.Headers[name] = value
@@ -209,7 +215,9 @@ func (s *stubPluginClient) HandleResponse(
 			out.Headers[name] = value
 		}
 
-		out.HeaderValues = cloneHeaderValues(in.HeaderValues)
+		if !s.echoSingleValueFieldOnly {
+			out.HeaderValues = cloneHeaderValues(in.HeaderValues)
+		}
 	}
 	for name, value := range s.extraResponseHeaders {
 		out.Headers[name] = value
@@ -286,6 +294,26 @@ func TestGRPCAdapter_HandleRequest_EchoedHeaderIsNotAChange(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Equal(t, []byte(`{"rewritten":true}`), resp.ModifiedRequest.Body)
+	require.Empty(t, resp.ModifiedRequest.Headers)
+}
+
+// TestGRPCAdapter_HandleRequest_AnEchoFromAnOlderPluginIsNotAChange pins that a plugin which can read
+// only the single-value field keeps every value of a repeated header by echoing the one value it reads.
+// Reading that echo as a change would replace the header with the single value and drop the rest.
+func TestGRPCAdapter_HandleRequest_AnEchoFromAnOlderPluginIsNotAChange(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{echoRequestHeaders: true, echoSingleValueFieldOnly: true}
+	adapter := newTestAdapter(t, client)
+
+	resp, err := adapter.HandleRequest(context.Background(), &HTTPRequest{
+		Method:  http.MethodPost,
+		Path:    "/original",
+		Headers: http.Header{"Accept": {"application/json", "text/event-stream"}},
+	})
+	require.NoError(t, err)
+
+	require.NotNil(t, resp.ModifiedRequest)
 	require.Empty(t, resp.ModifiedRequest.Headers)
 }
 
@@ -372,6 +400,25 @@ func TestGRPCAdapter_HandleResponse_EchoedHeaderIsNotAChange(t *testing.T) {
 	t.Parallel()
 
 	client := &stubPluginClient{echoResponseHeaders: true}
+	adapter := newTestAdapter(t, client)
+
+	result, err := adapter.HandleResponse(context.Background(), &HTTPResponse{
+		Continue:   true,
+		StatusCode: http.StatusOK,
+		Headers:    http.Header{"Content-Length": {"3"}, "Set-Cookie": {"a=1", "b=2"}},
+	})
+	require.NoError(t, err)
+
+	require.Empty(t, result.Headers)
+}
+
+// TestGRPCAdapter_HandleResponse_AnEchoFromAnOlderPluginIsNotAChange pins that a plugin which can read
+// only the single-value field keeps every value of a repeated header by echoing the one value it reads.
+// Reading that echo as a change would replace the header with the single value and drop the rest.
+func TestGRPCAdapter_HandleResponse_AnEchoFromAnOlderPluginIsNotAChange(t *testing.T) {
+	t.Parallel()
+
+	client := &stubPluginClient{echoResponseHeaders: true, echoSingleValueFieldOnly: true}
 	adapter := newTestAdapter(t, client)
 
 	result, err := adapter.HandleResponse(context.Background(), &HTTPResponse{
@@ -555,4 +602,89 @@ func TestGRPCAdapter_HandleRequest_DiscardsAResponseChange(t *testing.T) {
 	require.NoError(t, err)
 
 	require.Nil(t, resp.Change)
+}
+
+// TestChangedHeaders_ComparesANameInTheFormTheReplyGaveIt pins which values a returned header is
+// compared against. A name the reply gives as a list is compared with every value sent. A name the
+// reply gives only as a single value is compared with the one value a reply of that form can read, so
+// an echo of it is not read as a change that would drop the rest.
+func TestChangedHeaders_ComparesANameInTheFormTheReplyGaveIt(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		sent     http.Header
+		single   map[string]string
+		values   map[string]*pluginv1.HeaderValues
+		expected http.Header
+	}{
+		{
+			name:   "a list the reply repeats",
+			sent:   http.Header{"Accept": {"application/json", "text/event-stream"}},
+			single: map[string]string{"Accept": "application/json"},
+			values: map[string]*pluginv1.HeaderValues{
+				"Accept": {Values: []string{"application/json", "text/event-stream"}},
+			},
+			expected: nil,
+		},
+		{
+			name:     "a single value the reply echoes",
+			sent:     http.Header{"Accept": {"application/json", "text/event-stream"}},
+			single:   map[string]string{"Accept": "application/json"},
+			values:   nil,
+			expected: nil,
+		},
+		{
+			name:   "a multi-value entry holding nothing, which means the reply gave no list",
+			sent:   http.Header{"Accept": {"application/json", "text/event-stream"}},
+			single: map[string]string{"Accept": "application/json"},
+			values: map[string]*pluginv1.HeaderValues{
+				"Accept": {Values: nil},
+			},
+			expected: nil,
+		},
+		{
+			name:   "a list the reply shortens",
+			sent:   http.Header{"Accept": {"application/json", "text/event-stream"}},
+			single: map[string]string{"Accept": "application/json"},
+			values: map[string]*pluginv1.HeaderValues{
+				"Accept": {Values: []string{"application/json"}},
+			},
+			expected: http.Header{"Accept": {"application/json"}},
+		},
+		{
+			name:     "a single value the reply replaces",
+			sent:     http.Header{"Accept": {"application/json", "text/event-stream"}},
+			single:   map[string]string{"Accept": "text/plain"},
+			values:   nil,
+			expected: http.Header{"Accept": {"text/plain"}},
+		},
+		{
+			name:     "a name the reply adds",
+			sent:     http.Header{"Accept": {"application/json"}},
+			single:   map[string]string{"Accept": "application/json", "X-Trace": "1"},
+			values:   nil,
+			expected: http.Header{"X-Trace": {"1"}},
+		},
+		{
+			name: "one name given as a list beside another given as a single value",
+			sent: http.Header{
+				"Accept":     {"application/json", "text/event-stream"},
+				"Set-Cookie": {"a=1", "b=2"},
+			},
+			single: map[string]string{"Accept": "application/json", "Set-Cookie": "a=1"},
+			values: map[string]*pluginv1.HeaderValues{
+				"Accept": {Values: []string{"application/json"}},
+			},
+			expected: http.Header{"Accept": {"application/json"}},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tc.expected, changedHeaders(tc.sent, tc.single, tc.values))
+		})
+	}
 }
