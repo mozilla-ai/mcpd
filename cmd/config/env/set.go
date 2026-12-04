@@ -72,29 +72,39 @@ func (c *SetCmd) run(cmd *cobra.Command, args []string) error {
 		server.Name = strings.TrimSpace(serverName)
 	}
 
-	// Ensure the map is initialized, in case it didn't exist before.
-	if server.Env == nil {
-		server.Env = map[string]string{}
+	working := maps.Clone(server.RawEnv)
+	if working == nil {
+		working = map[string]string{}
 	}
 
-	// Merge or overwrite environment variables
-	for k, v := range envMap {
-		server.Env[k] = v
-	}
+	// Merge or overwrite environment variables.
+	maps.Copy(working, envMap)
+
+	server = server.WithEnv(working)
 
 	res, err := cfg.Upsert(server)
 	if err != nil {
 		return fmt.Errorf("error setting environment variables for server '%s': %w", server.Name, err)
 	}
 
-	if _, err := fmt.Fprintf(
-		cmd.OutOrStdout(),
-		"✓ Environment variables set for server '%s' (operation: %s): %v\n",
-		server.Name,
-		string(res),
-		slices.Collect(maps.Keys(envMap)),
-	); err != nil {
-		return err
+	keys := slices.Sorted(maps.Keys(envMap))
+
+	var msg string
+	switch res {
+	case context.Noop:
+		msg = fmt.Sprintf(
+			"No changes — environment variables already match for server '%s': %v",
+			server.Name, keys,
+		)
+	default:
+		msg = fmt.Sprintf(
+			"✓ Environment variables set for server '%s' (operation: %s): %v",
+			server.Name, res, keys,
+		)
+	}
+
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), msg); err != nil {
+		return fmt.Errorf("failed to write output: %w", err)
 	}
 
 	return nil

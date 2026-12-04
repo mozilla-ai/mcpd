@@ -49,10 +49,6 @@ func TestClearCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
 					Name: "filesystem",
-					Volumes: context.VolumeExecutionContext{
-						"workspace": "/Users/foo/repos",
-						"gdrive":    "/mcp/gdrive",
-					},
 					RawVolumes: context.VolumeExecutionContext{
 						"workspace": "/Users/foo/repos",
 						"gdrive":    "/mcp/gdrive",
@@ -69,7 +65,6 @@ func TestClearCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
 					Name:       "filesystem",
-					Volumes:    context.VolumeExecutionContext{"workspace": "/path"},
 					RawVolumes: context.VolumeExecutionContext{"workspace": "/path"},
 				},
 			},
@@ -92,7 +87,7 @@ func TestClearCmd_run(t *testing.T) {
 					Name: "filesystem",
 				},
 			},
-			expectedOutput:  "✓ Volumes cleared for server 'filesystem' (operation: noop)",
+			expectedOutput:  "No changes — no volumes set for server 'filesystem'",
 			expectedVolumes: context.VolumeExecutionContext{},
 		},
 	}
@@ -133,7 +128,7 @@ func TestClearCmd_run(t *testing.T) {
 			require.Equal(t, tc.expectedOutput, actualOutput)
 
 			if tc.expectedVolumes != nil {
-				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.Volumes)
+				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.Volumes())
 				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.RawVolumes)
 			}
 		})
@@ -163,7 +158,6 @@ func TestClearCmd_UpsertError(t *testing.T) {
 		servers: map[string]context.ServerExecutionContext{
 			"server": {
 				Name:       "server",
-				Volumes:    context.VolumeExecutionContext{"workspace": "/path"},
 				RawVolumes: context.VolumeExecutionContext{"workspace": "/path"},
 			},
 		},

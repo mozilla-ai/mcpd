@@ -119,7 +119,6 @@ func TestSetCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"test-server": {
 					Name:       "test-server",
-					Volumes:    context.VolumeExecutionContext{"workspace": "/existing/path"},
 					RawVolumes: context.VolumeExecutionContext{"workspace": "/existing/path"},
 				},
 			},
@@ -133,7 +132,6 @@ func TestSetCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"test-server": {
 					Name:       "test-server",
-					Volumes:    context.VolumeExecutionContext{"workspace": "/old/path"},
 					RawVolumes: context.VolumeExecutionContext{"workspace": "/old/path"},
 				},
 			},
@@ -171,7 +169,6 @@ func TestSetCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"test-server": {
 					Name:       "test-server",
-					Volumes:    context.VolumeExecutionContext{"workspace": "/existing/path"},
 					RawVolumes: context.VolumeExecutionContext{"workspace": "/existing/path"},
 				},
 			},
@@ -216,7 +213,7 @@ func TestSetCmd_run(t *testing.T) {
 
 			// Verify the volumes were set correctly.
 			if tc.expectedVolumes != nil {
-				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.Volumes)
+				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.Volumes())
 				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.RawVolumes)
 			}
 		})

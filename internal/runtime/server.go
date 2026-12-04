@@ -97,27 +97,23 @@ func (s *Server) EqualsExceptTools(other *Server) bool {
 }
 
 // SafeArgs returns the server's command-line arguments with cross-server references filtered out.
-// Arguments are already expanded at load time.
 func (s *Server) SafeArgs() []string {
-	return s.filterArgs(s.Args)
+	return s.filterArgs()
 }
 
 // SafeEnv returns the server's entire set of environment variables with cross-server references
 // filtered out and server-specific overrides applied.
-// Environment variables are already expanded at load time.
 func (s *Server) SafeEnv() []string {
 	return s.safeEnvWithBase(os.Environ())
 }
 
 // SafeEnvIsolated returns only the server's configured environment variables without inheriting from os.Environ().
 // Cross-server references are filtered out.
-// Environment variables are already expanded at load time.
 func (s *Server) SafeEnvIsolated() []string {
 	return s.safeEnvWithBase(nil)
 }
 
 // SafeVolumes returns the server's volumes with cross-server references filtered out.
-// Volume paths are already expanded at load time.
 func (s *Server) SafeVolumes() []Volume {
 	return s.filterVolumes(s.volumes)
 }
@@ -125,9 +121,11 @@ func (s *Server) SafeVolumes() []Volume {
 // computeVolumes populates the volumes field by combining static config with runtime mappings.
 // Only includes volumes that either have runtime config or are required.
 func (s *Server) computeVolumes() {
+	runtimeVolumes := s.ServerExecutionContext.Volumes()
+
 	s.volumes = make([]Volume, 0, len(s.ServerEntry.Volumes))
 	for name, entry := range s.ServerEntry.Volumes {
-		from, exists := s.ServerExecutionContext.Volumes[name]
+		from, exists := runtimeVolumes[name]
 
 		// Skip optional volumes without runtime configuration.
 		if !entry.Required && !exists {
@@ -144,8 +142,10 @@ func (s *Server) computeVolumes() {
 
 // safeEnvWithBase safely builds the server's environment starting from the given base environment.
 func (s *Server) safeEnvWithBase(baseEnvs []string) []string {
-	overrideEnvs := make([]string, 0, len(s.Env))
-	for k, v := range s.Env {
+	env := s.Env()
+
+	overrideEnvs := make([]string, 0, len(env))
+	for k, v := range env {
 		overrideEnvs = append(overrideEnvs, fmt.Sprintf("%s=%s", k, v))
 	}
 
@@ -155,7 +155,6 @@ func (s *Server) safeEnvWithBase(baseEnvs []string) []string {
 	// Filter the environment to remove vars for other MCP servers or mcpd itself.
 	filteredEnvs := s.filterEnv(mergedEnvs)
 
-	// No expansion needed - env vars are already expanded at load time.
 	return filteredEnvs
 }
 
@@ -163,9 +162,11 @@ func (s *Server) safeEnvWithBase(baseEnvs []string) []string {
 func (s *Server) validateRequiredEnvVars() error {
 	var errs error
 
+	env := s.Env()
+
 	for _, key := range s.RequiredEnvVars {
 		// TODO: Verify if we need to check the value (and what is valid for a value).
-		if v, ok := s.Env[key]; !ok || v == "" {
+		if v, ok := env[key]; !ok || v == "" {
 			errs = errors.Join(errs, fmt.Errorf("required env var %s not set or empty", key))
 		}
 	}
@@ -180,7 +181,7 @@ func (s *Server) validateRequiredPositionalArgs() error {
 	positionalCount := 0
 
 	// Count positional args (non-flag arguments before the first flag)
-	for _, arg := range s.Args {
+	for _, arg := range s.Args() {
 		if strings.HasPrefix(arg, "--") {
 			break // Stop counting at first flag
 		}
@@ -207,13 +208,15 @@ func (s *Server) validateRequiredPositionalArgs() error {
 func (s *Server) validateRequiredValueArgs() error {
 	var errs error
 
+	args := s.Args()
+
 	// Validate required value args (must have an associated value)
 	for _, key := range s.RequiredValueArgs {
 		found := false
 		// Using counter to allow us to look ahead to check for values that are supplied separately.
 		// e.g. ["--foo=bar"] vs. ["--foo", "bar"] which are both valid.
-		for i := 0; i < len(s.Args); i++ {
-			arg := s.Args[i]
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
 
 			// Validate --foo=bar
 			if strings.HasPrefix(arg, key+"=") {
@@ -223,7 +226,7 @@ func (s *Server) validateRequiredValueArgs() error {
 
 			// Validate --foo bar
 			// NOTE: Doesn't support validating short flags being the next value.
-			if arg == key && i+1 < len(s.Args) && !strings.HasPrefix(s.Args[i+1], "--") {
+			if arg == key && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
 				found = true
 				break
 			}
@@ -240,11 +243,13 @@ func (s *Server) validateRequiredValueArgs() error {
 func (s *Server) validateRequiredBoolArgs() error {
 	var errs error
 
+	args := s.Args()
+
 	// Validate required bool args (must be present, no value needed)
 	for _, key := range s.RequiredBoolArgs {
 		found := false
 
-		for _, arg := range s.Args {
+		for _, arg := range args {
 			if arg == key {
 				found = true
 				break
@@ -262,9 +267,11 @@ func (s *Server) validateRequiredBoolArgs() error {
 func (s *Server) validateRequiredVolumes() error {
 	var errs error
 
+	runtimeVolumes := s.ServerExecutionContext.Volumes()
+
 	for name, entry := range s.ServerEntry.Volumes {
 		if entry.Required {
-			from, exists := s.ServerExecutionContext.Volumes[name]
+			from, exists := runtimeVolumes[name]
 			if !exists || from == "" {
 				errs = errors.Join(errs, fmt.Errorf("required volume '%s' not configured or empty", name))
 			}
@@ -370,7 +377,7 @@ func (s *Server) exportEnvVars(appName string) map[string]string {
 	}
 
 	// Update with any vars that were set in runtime execution context config.
-	for k := range s.Env {
+	for k := range s.Env() {
 		// Skip if we've already captured this variable via required env vars.
 		if _, ok := envs[k]; !ok {
 			envVarName := buildEnvVarName(appName, s.Name().String(), k)
@@ -481,7 +488,7 @@ func (s *Server) exportRuntimeArgs(
 	recordContractFunc func(k, v string),
 ) []string {
 	// Filter out args with cross-server references.
-	filteredArgs := s.filterArgs(s.Args)
+	filteredArgs := s.filterArgs()
 	if len(filteredArgs) == 0 {
 		return nil
 	}
@@ -521,11 +528,7 @@ func (s *Servers) Export(path string) (map[string]string, error) {
 		// TODO: Export volumes similar to args and env, creating contract entries for volume paths.
 
 		// Store the parsed and sanitized data in the new portable execution context.
-		pec.Servers[srv.Name().String()] = context.ServerExecutionContext{
-			Name: srv.Name().String(),
-			Args: args,
-			Env:  envs,
-		}
+		pec.Servers[srv.Name().String()] = context.NewExportedContext(srv.Name().String(), args, envs)
 	}
 
 	// Save the fully formed portable execution context.
@@ -571,15 +574,9 @@ func AggregateConfigs(
 		}
 
 		// Update with execution context if we have any for this server.
+		// Get returns a copy, so the whole context is taken rather than field by field.
 		if executionCtx, ok := executionContextCfg.Get(s.Name); ok {
-			runtimeServer.ServerExecutionContext = context.ServerExecutionContext{
-				Args:       executionCtx.Args,
-				Env:        executionCtx.Env,
-				Volumes:    executionCtx.Volumes,
-				RawArgs:    executionCtx.RawArgs,
-				RawEnv:     executionCtx.RawEnv,
-				RawVolumes: executionCtx.RawVolumes,
-			}
+			runtimeServer.ServerExecutionContext = executionCtx
 		}
 
 		// Populate volumes field by combining static config with runtime mappings.
@@ -756,29 +753,25 @@ func (s *Server) filterEnv(env []string) []string {
 	return filtered
 }
 
-// filterArgs filters the given args slice to remove any args that contain cross-server references.
-func (s *Server) filterArgs(args []string) []string {
-	if len(args) == 0 {
+// filterArgs filters the server's command-line arguments to remove any that contain cross-server
+// references. A reference is only visible before it is resolved, so the stored form decides.
+func (s *Server) filterArgs() []string {
+	if len(s.RawArgs) == 0 {
 		return []string{}
 	}
 
 	srvName := strings.ReplaceAll(strings.ToUpper(s.Name().String()), "-", "_")
-	var filtered []string
+	args := s.Args()
 
-	for i, arg := range args {
-		// Check for cross-server references using raw (unexpanded) values when available.
-		var rawArg string
-		if i < len(s.RawArgs) {
-			rawArg = s.RawArgs[i]
-		} else {
-			rawArg = arg // Fallback to expanded value if no raw version
-		}
+	filtered := make([]string, 0, len(s.RawArgs))
 
+	// args[i] pairs with s.RawArgs[i]: Args reports one resolved value per stored value, in order.
+	for i, rawArg := range s.RawArgs {
 		if containsIllegalReference(srvName, rawArg) {
 			continue // Ignored - raw value contains cross-server reference
 		}
 
-		filtered = append(filtered, arg)
+		filtered = append(filtered, args[i])
 	}
 
 	return filtered

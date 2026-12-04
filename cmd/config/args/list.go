@@ -32,7 +32,9 @@ func NewListCmd(baseCmd *cmd.BaseCmd, opt ...options.CmdOption) (*cobra.Command,
 		Use:   "list <server-name>",
 		Short: "Lists the configured command line arguments for a specific MCP server",
 		Long: "Lists the configured command line arguments for a specific MCP server, " +
-			"using the runtime context configuration file (e.g. `~/.config/mcpd/secrets.dev.toml`)",
+			"using the runtime context configuration file (e.g. `~/.config/mcpd/secrets.dev.toml`). " +
+			"Arguments are shown as the file holds them, so a `${VAR}` reference is shown as " +
+			"written rather than resolved.",
 		RunE: c.run,
 		Args: cobra.MinimumNArgs(1), // server-name
 	}
@@ -63,7 +65,7 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to write output: %w", err)
 	}
 
-	if len(server.Args) == 0 {
+	if len(server.RawArgs) == 0 {
 		if _, err := fmt.Fprintln(out, "  (No arguments set)"); err != nil {
 			return fmt.Errorf("failed to write output: %w", err)
 		}
@@ -71,7 +73,7 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	for _, arg := range server.Args {
+	for _, arg := range server.RawArgs {
 		if _, err := fmt.Fprintf(out, "  %s\n", arg); err != nil {
 			return fmt.Errorf("failed to write output: %w", err)
 		}

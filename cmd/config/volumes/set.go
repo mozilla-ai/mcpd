@@ -118,7 +118,7 @@ func (c *setCmd) run(cobraCmd *cobra.Command, args []string) error {
 	}
 	// Overwrite existing mappings for provided volume names.
 	maps.Copy(working, volumeMap)
-	server = withVolumes(server, working)
+	server = server.WithVolumes(working)
 
 	res, err := cfg.Upsert(server)
 	if err != nil {

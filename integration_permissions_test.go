@@ -33,11 +33,9 @@ func TestExecutionContextPermissions(t *testing.T) {
 	cfg := context.NewExecutionContextConfig(configPath)
 
 	// Add a test server configuration.
-	testServer := context.ServerExecutionContext{
-		Name: "test-server",
-		Args: []string{"--debug"},
-		Env:  map[string]string{"TEST": "value"},
-	}
+	testServer := context.ServerExecutionContext{Name: "test-server"}.
+		WithArgs([]string{"--debug"}).
+		WithEnv(map[string]string{"TEST": "value"})
 
 	_, err = cfg.Upsert(testServer)
 	require.NoError(t, err)

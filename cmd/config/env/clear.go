@@ -70,17 +70,23 @@ func (c *ClearCmd) run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("server '%s' not found in configuration", serverName)
 	}
 
-	s.Env = make(map[string]string)
+	s = s.WithEnv(map[string]string{})
+
 	res, err := cfg.Upsert(s)
 	if err != nil {
 		return fmt.Errorf("error clearing environment variables for server '%s': %w", s.Name, err)
 	}
 
-	if _, err := fmt.Fprintf(
-		cmd.OutOrStdout(),
-		"✓ Environment variables cleared for server '%s' (operation: %s)\n", s.Name, string(res),
-	); err != nil {
-		return err
+	var msg string
+	switch res {
+	case context.Noop:
+		msg = fmt.Sprintf("No changes — no environment variables set for server '%s'", s.Name)
+	default:
+		msg = fmt.Sprintf("✓ Environment variables cleared for server '%s' (operation: %s)", s.Name, res)
+	}
+
+	if _, err := fmt.Fprintln(cmd.OutOrStdout(), msg); err != nil {
+		return fmt.Errorf("failed to write output: %w", err)
 	}
 
 	return nil
