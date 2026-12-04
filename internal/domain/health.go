@@ -20,3 +20,17 @@ type ServerHealth struct {
 	LastChecked    *time.Time
 	LastSuccessful *time.Time
 }
+
+// Clone returns an independent copy of the health record, preserving nil fields.
+func (h ServerHealth) Clone() ServerHealth {
+	if h.Latency != nil {
+		h.Latency = new(*h.Latency)
+	}
+	if h.LastChecked != nil {
+		h.LastChecked = new(*h.LastChecked)
+	}
+	if h.LastSuccessful != nil {
+		h.LastSuccessful = new(*h.LastSuccessful)
+	}
+	return h
+}
