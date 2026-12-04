@@ -337,6 +337,17 @@ func (d *Daemon) startMCPServer(ctx context.Context, server runtime.Server) erro
 
 	logger.Info("Started")
 
+	// A server that does not finish initializing is never added to the client manager,
+	// so nothing else will close its client.
+	registered := false
+	defer func() {
+		if !registered {
+			if !d.closeClientWithTimeout(server.Name(), stdioClient, d.clientShutdownTimeout) {
+				logger.Warn("Timed out closing client after a failed start - process may be leaked")
+			}
+		}
+	}()
+
 	// Get stderr reader
 	stderr, ok := client.GetStderr(stdioClient)
 	if !ok {
@@ -404,6 +415,7 @@ func (d *Daemon) startMCPServer(ctx context.Context, server runtime.Server) erro
 	// Store and track the client.
 	d.clientManager.Add(server.Name(), stdioClient, server.AllowedTools())
 	d.healthTracker.Add(server.Name())
+	registered = true
 
 	logger.Info("Ready!")
 
