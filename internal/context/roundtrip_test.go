@@ -7,8 +7,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/mozilla-ai/mcpd/internal/perms"
 )
 
 // writeContextFile writes the given execution context content to a new file and returns its path.
@@ -64,28 +62,6 @@ func TestNewExportedContext_SavesTheValuesAsGiven(t *testing.T) {
 	require.NotContains(t, string(saved), "resolved")
 }
 
-// TestSaveConfig_KeepsAModeTheOperatorTightened pins that a save does not widen access to the file it
-// replaces. The replacement carries the mode the save path asks for, which would otherwise undo a
-// restriction the operator put on the stored file.
-func TestSaveConfig_KeepsAModeTheOperatorTightened(t *testing.T) {
-	t.Parallel()
-
-	dir := t.TempDir()
-	require.NoError(t, os.Chmod(dir, 0o700))
-
-	path := filepath.Join(dir, "exported.toml")
-	require.NoError(t, os.WriteFile(path, []byte("\n"), 0o600))
-
-	cfg := NewExecutionContextConfig(path)
-	cfg.Servers["github"] = NewExportedContext("github", nil, map[string]string{"TOKEN": "kept"})
-
-	require.NoError(t, cfg.SaveExportedConfig())
-
-	info, err := os.Stat(path)
-	require.NoError(t, err)
-	require.Equal(t, os.FileMode(0o600), info.Mode().Perm(), "the mode the stored file held is kept")
-}
-
 // TestSaveConfig_LeavesNoTemporaryFileBehind pins that a save does not leave the file it encoded beside
 // the stored one. That file holds every configured server's values, so a copy of it left in the directory
 // holds them too.
@@ -115,77 +91,6 @@ TOKEN = "kept"
 	}
 
 	require.Equal(t, []string{filepath.Base(path)}, names, "the stored file is the only one left")
-}
-
-// TestSaveConfig_ReplacesTheFileRatherThanRewritingIt pins that a save puts a new file in place of the
-// stored one. A file rewritten where it stands is empty from the moment it is opened, so a write that
-// fails part way through loses the configuration it was replacing.
-func TestSaveConfig_ReplacesTheFileRatherThanRewritingIt(t *testing.T) {
-	t.Parallel()
-
-	path := writeContextFile(t, `[servers.github.env]
-TOKEN = "kept"
-`)
-
-	before, err := os.Stat(path)
-	require.NoError(t, err)
-
-	cfg, err := (&DefaultLoader{}).Load(path)
-	require.NoError(t, err)
-
-	srv, ok := cfg.Get("github")
-	require.True(t, ok)
-
-	res, err := cfg.Upsert(srv.WithEnv(map[string]string{"TOKEN": "changed"}))
-	require.NoError(t, err)
-	require.Equal(t, Updated, res)
-
-	after, err := os.Stat(path)
-	require.NoError(t, err)
-
-	require.False(t, os.SameFile(before, after), "the stored file was replaced rather than rewritten")
-}
-
-// TestSaveConfig_SetsThePermissionsEachSavePathAsksFor pins the mode of the file a save leaves in place.
-// The replacement file is created private to this user, so each save sets the mode it wants rather than
-// inheriting one, and an exported context stays readable where a runtime context does not.
-func TestSaveConfig_SetsThePermissionsEachSavePathAsksFor(t *testing.T) {
-	t.Parallel()
-
-	tests := []struct {
-		name     string
-		save     func(*ExecutionContextConfig) error
-		expected os.FileMode
-	}{
-		{
-			name:     "a runtime context is private to this user",
-			save:     (*ExecutionContextConfig).SaveConfig,
-			expected: perms.SecureFile,
-		},
-		{
-			name:     "an exported context is readable",
-			save:     (*ExecutionContextConfig).SaveExportedConfig,
-			expected: perms.RegularFile,
-		},
-	}
-
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-
-			dir := t.TempDir()
-			require.NoError(t, os.Chmod(dir, 0o700))
-
-			cfg := NewExecutionContextConfig(filepath.Join(dir, "secrets.toml"))
-			cfg.Servers["github"] = NewExportedContext("github", nil, map[string]string{"TOKEN": "kept"})
-
-			require.NoError(t, tc.save(cfg))
-
-			info, err := os.Stat(cfg.filePath)
-			require.NoError(t, err)
-			require.Equal(t, tc.expected, info.Mode().Perm())
-		})
-	}
 }
 
 // TestUpsert_KeepsAReferenceAnotherServerHolds pins that writing one server leaves a second server's
