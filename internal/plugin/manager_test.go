@@ -404,7 +404,8 @@ func TestSocketAddress_KeepsTheSocketInsideTheDirectory(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			const dir = "/tmp/socketdir"
+			// socketAddress only manipulates the path, so the directory does not have to exist.
+			dir := filepath.Join(string(filepath.Separator), "tmp", "socketdir")
 
 			address, err := socketAddress(dir, tc.pluginName, 1)
 			require.NoError(t, err)
