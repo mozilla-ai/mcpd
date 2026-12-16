@@ -604,6 +604,8 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 		// startPlugin (and its caller) blocked forever.
 		waitDone := make(chan error, 1)
 		go func() { waitDone <- cmd.Wait() }()
+		// The kill above ended the process, so mcpd owns whatever status it left.
+		const forceKilled = true
 		select {
 		case waitErr := <-waitDone:
 			// The kill above means the exit status cannot say whether the
@@ -611,7 +613,7 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 			// died during startup carries its reason here.
 			switch {
 			case waitErr == nil, errors.Is(waitErr, os.ErrProcessDone):
-			case isExpectedShutdownError(waitErr, true):
+			case isExpectedShutdownError(waitErr, forceKilled):
 				l.Debug("plugin process exit", "status", waitErr)
 			default:
 				l.Warn("failed to reap plugin process", "error", waitErr)

@@ -129,17 +129,17 @@ func TestIsExpectedShutdownError_JudgesTheExitByWhoEndedTheProcess(t *testing.T)
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 
-			require.Equal(t, tc.expected, isExpectedShutdownError(exitError(t, tc.exitCode), tc.forceKilled))
+			require.Equal(t, tc.expected, isExpectedShutdownError(newExitError(t, tc.exitCode), tc.forceKilled))
 		})
 	}
 }
 
-// TestPluginExitHelper is the child process exitError starts, and not a test. It exits with the
+// TestExitHelper is the child process newExitError starts, and not a test. It exits with the
 // code it was given.
-func TestPluginExitHelper(t *testing.T) {
+func TestExitHelper(t *testing.T) {
 	code, set := os.LookupEnv(testExitCodeEnv)
 	if !set {
-		t.Skip("this test only runs as the child process of exitError")
+		t.Skip("this test only runs as the child process of newExitError")
 	}
 
 	parsed, err := strconv.Atoi(code)
@@ -148,14 +148,14 @@ func TestPluginExitHelper(t *testing.T) {
 	os.Exit(parsed)
 }
 
-// exitError returns the error from waiting on a process that exited with a failing code. A real
+// newExitError returns the error from waiting on a process that exited with a failing code. A real
 // process is the only portable source of an exit status, because the standard library offers no way
 // to build one directly.
-func exitError(t *testing.T, code int) error {
+func newExitError(t *testing.T, code int) error {
 	t.Helper()
 	require.NotZero(t, code, "a clean exit produces no error to return")
 
-	cmd := exec.Command(os.Args[0], "-test.run=^TestPluginExitHelper$")
+	cmd := exec.Command(os.Args[0], "-test.run=^TestExitHelper$")
 	cmd.Env = append(os.Environ(), testExitCodeEnv+"="+strconv.Itoa(code))
 
 	var exitErr *exec.ExitError
