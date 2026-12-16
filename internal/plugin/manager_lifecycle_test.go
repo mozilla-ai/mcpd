@@ -3,11 +3,17 @@ package plugin
 import (
 	"context"
 	"net/url"
+	"os"
+	"os/exec"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"github.com/stretchr/testify/require"
 )
+
+// testExitCodeEnv carries the exit code the child process in exitError must use.
+const testExitCodeEnv = "MCPD_TEST_EXIT_CODE"
 
 // TestManager_StartPlugins_RunsAPluginOverAUnixSocket is an integration test: it compiles the
 // fixture plugin under testdata/fixtureplugin, starts it as a real process, and talks to it over a
@@ -97,4 +103,64 @@ func TestFormatDialAddress_MeetsTheResolverContract(t *testing.T) {
 			require.Equal(t, tc.address, endpoint, "the resolver must see the socket path unchanged")
 		})
 	}
+}
+
+// TestIsExpectedShutdownError_JudgesTheExitByWhoEndedTheProcess checks that a process mcpd killed
+// is never reported as a failure, whatever status the kill leaves behind, and that a process which
+// ended on its own is still judged on that status.
+//
+// Each platform reports a kill differently, so reading the status cannot say who ended the process.
+// Windows reports exit code 1 for a kill, which a check on the status alone reads as a plugin
+// fault.
+func TestIsExpectedShutdownError_JudgesTheExitByWhoEndedTheProcess(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name        string
+		exitCode    int
+		forceKilled bool
+		expected    bool
+	}{
+		{name: "mcpd killed the process", exitCode: 1, forceKilled: true, expected: true},
+		{name: "the process failed on its own", exitCode: 1, forceKilled: false, expected: false},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			require.Equal(t, tc.expected, isExpectedShutdownError(exitError(t, tc.exitCode), tc.forceKilled))
+		})
+	}
+}
+
+// TestPluginExitHelper is the child process exitError starts, and not a test. It exits with the
+// code it was given.
+func TestPluginExitHelper(t *testing.T) {
+	code, set := os.LookupEnv(testExitCodeEnv)
+	if !set {
+		t.Skip("this test only runs as the child process of exitError")
+	}
+
+	parsed, err := strconv.Atoi(code)
+	require.NoError(t, err, "parsing the requested exit code")
+
+	os.Exit(parsed)
+}
+
+// exitError returns the error from waiting on a process that exited with a failing code. A real
+// process is the only portable source of an exit status, because the standard library offers no way
+// to build one directly.
+func exitError(t *testing.T, code int) error {
+	t.Helper()
+	require.NotZero(t, code, "a clean exit produces no error to return")
+
+	cmd := exec.Command(os.Args[0], "-test.run=^TestPluginExitHelper$")
+	cmd.Env = append(os.Environ(), testExitCodeEnv+"="+strconv.Itoa(code))
+
+	var exitErr *exec.ExitError
+	require.ErrorAs(t, cmd.Run(), &exitErr, "the child process must report a failure status")
+	require.Equal(t, code, exitErr.ExitCode(), "the child process must carry the requested status")
+
+	return exitErr
 }

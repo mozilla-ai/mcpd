@@ -318,6 +318,7 @@ func (p *runningPlugin) stop() error {
 		processExitErr    error
 		killErr           error
 		cleanupIncomplete bool
+		forceKilled       bool
 	)
 	select {
 	case processExitErr = <-done:
@@ -332,6 +333,7 @@ func (p *runningPlugin) stop() error {
 		// Process didn't exit in time, force kill it (and anything left in
 		// its process group) to unblock the wait below.
 		p.logger.Warn("plugin didn't exit gracefully, force killing", "timeout", pluginExitGraceTimeout)
+		forceKilled = true
 		if err := killProcessGroup(p.cmd); err != nil && !errors.Is(err, os.ErrProcessDone) {
 			// Record rather than return here: the rest of cleanup still
 			// needs to run, and the process may still exit on its own even
@@ -361,7 +363,7 @@ func (p *runningPlugin) stop() error {
 	// Check if process exited cleanly.
 	if processExitErr != nil {
 		// Check for expected exit conditions during shutdown.
-		if isExpectedShutdownError(processExitErr) {
+		if isExpectedShutdownError(processExitErr, forceKilled) {
 			p.logger.Debug("plugin process exit", "status", processExitErr)
 			return killErr
 		}
@@ -377,28 +379,32 @@ func (p *runningPlugin) stop() error {
 	return nil
 }
 
-// isExpectedShutdownError checks if an error is expected during graceful shutdown.
-func isExpectedShutdownError(err error) bool {
+// isExpectedShutdownError reports whether an error from waiting on a plugin
+// process is a normal part of shutting that plugin down.
+//
+// NOTE: forceKilled states that mcpd killed the process. A caller that killed
+// the process must pass true, because the exit status mcpd then reads back is
+// the kill rather than anything the plugin decided, and platforms disagree on
+// what that status holds.
+func isExpectedShutdownError(err error, forceKilled bool) bool {
 	if err == nil {
 		return true
 	}
 
-	// Check for context cancellation.
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return true
 	}
 
-	// Check for process exit with signal or clean exit code.
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
-		// Process was signaled (SIGINT, SIGTERM, SIGKILL).
-		if exitErr.Exited() {
-			code := exitErr.ExitCode()
-			// Exit code 0 is clean, -1 typically means signaled.
-			return code == 0 || code == -1
+		if forceKilled {
+			return true
 		}
-		// Process was terminated by signal (not via exit()).
-		return true
+
+		// The process ended on its own, so a clean exit is expected. So is a
+		// signal, because an interrupt sent to the terminal reaches the
+		// plugin as well as mcpd.
+		return !exitErr.Exited() || exitErr.ExitCode() == 0
 	}
 
 	return false
@@ -600,7 +606,7 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 		go func() { waitDone <- cmd.Wait() }()
 		select {
 		case waitErr := <-waitDone:
-			if waitErr != nil && !errors.Is(waitErr, os.ErrProcessDone) && !isExpectedShutdownError(waitErr) {
+			if waitErr != nil && !errors.Is(waitErr, os.ErrProcessDone) && !isExpectedShutdownError(waitErr, true) {
 				l.Warn("failed to reap plugin process", "error", waitErr)
 			}
 		case <-time.After(pluginReapTimeout):
