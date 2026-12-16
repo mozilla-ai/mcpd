@@ -382,10 +382,9 @@ func (p *runningPlugin) stop() error {
 // isExpectedShutdownError reports whether an error from waiting on a plugin
 // process is a normal part of shutting that plugin down.
 //
-// NOTE: forceKilled states that mcpd killed the process. A caller that killed
-// the process must pass true, because the exit status mcpd then reads back is
-// the kill rather than anything the plugin decided, and platforms disagree on
-// what that status holds.
+// NOTE: forceKilled states that mcpd gave up waiting and killed the process. A
+// caller that issued a kill must pass true, because the status it then reads
+// back can no longer be attributed to the plugin.
 func isExpectedShutdownError(err error, forceKilled bool) bool {
 	if err == nil {
 		return true
@@ -604,13 +603,13 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 		// startPlugin (and its caller) blocked forever.
 		waitDone := make(chan error, 1)
 		go func() { waitDone <- cmd.Wait() }()
-		// The kill above ended the process, so mcpd owns whatever status it left.
+		// The cleanup above issued a kill, so the status that follows cannot
+		// be attributed to the plugin.
 		const forceKilled = true
 		select {
 		case waitErr := <-waitDone:
-			// The kill above means the exit status cannot say whether the
-			// plugin itself failed, so record it either way: a plugin that
-			// died during startup carries its reason here.
+			// Record the status either way: a plugin that died during
+			// startup carries its reason here.
 			switch {
 			case waitErr == nil, errors.Is(waitErr, os.ErrProcessDone):
 			case isExpectedShutdownError(waitErr, forceKilled):
