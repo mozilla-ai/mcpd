@@ -1726,6 +1726,31 @@ func TestServer_SafeEnv_CrossServerFiltering(t *testing.T) {
 	}
 }
 
+func TestServer_SafeEnv_InheritedKeyFoldsToStoredKey(t *testing.T) {
+	t.Setenv("TOKEN", "${MCPD__OTHER_SERVER__SECRET}")
+
+	server := &Server{
+		ServerEntry: config.ServerEntry{
+			Name: "github",
+		},
+		ServerExecutionContext: context.ServerExecutionContext{}.
+			WithEnv(map[string]string{
+				"token": "safe",
+			}),
+	}
+
+	// Only the entries under test are collected, so a failure does not report the whole environment.
+	var got []string
+
+	for _, kv := range server.SafeEnv() {
+		if key, _, found := strings.Cut(kv, "="); found && strings.EqualFold(key, "TOKEN") {
+			got = append(got, kv)
+		}
+	}
+
+	require.Equal(t, []string{"token=safe"}, got)
+}
+
 // TestServer_SafeEnvIsolated tests that SafeEnvIsolated returns only server-specific
 // environment variables without inheriting from os.Environ().
 func TestServer_SafeEnvIsolated(t *testing.T) {
@@ -1824,6 +1849,87 @@ func TestServer_SafeEnvIsolated(t *testing.T) {
 		// Should NOT have the cross-server reference
 		require.NotContains(t, envMap, "OTHER_VAR", "Should filter out cross-server reference")
 	})
+}
+
+// TestServer_SafeEnvIsolated_StoredKeyCase covers a stored environment key that is not upper case.
+// A reference is visible in the stored value only, so the stored value has to be found whatever case
+// the operator wrote the key in.
+func TestServer_SafeEnvIsolated_StoredKeyCase(t *testing.T) {
+	t.Setenv("MCPD__OTHER_SERVER__SECRET", "other-servers-secret")
+
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{
+			name: "upper case stored key",
+			key:  "TOKEN",
+		},
+		{
+			name: "lower case stored key",
+			key:  "token",
+		},
+		{
+			name: "mixed case stored key",
+			key:  "Token",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &Server{
+				ServerEntry: config.ServerEntry{
+					Name: "github",
+				},
+				ServerExecutionContext: context.ServerExecutionContext{}.
+					WithEnv(map[string]string{
+						tc.key: "${MCPD__OTHER_SERVER__SECRET}",
+					}),
+			}
+
+			require.Empty(t, server.SafeEnvIsolated())
+		})
+	}
+}
+
+func TestServer_SafeEnv_LowerCaseReservedPrefix(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{
+			name: "another server's prefix",
+			key:  "mcpd__other_server__secret",
+		},
+		{
+			name: "mcpd's own prefix",
+			key:  "mcpd_api_key",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(tc.key, "a-secret")
+
+			server := &Server{
+				ServerEntry: config.ServerEntry{
+					Name: "github",
+				},
+			}
+
+			// Only the entry under test is collected, so a failure does not report the whole
+			// environment.
+			var got []string
+
+			for _, kv := range server.SafeEnv() {
+				if key, _, found := strings.Cut(kv, "="); found && strings.EqualFold(key, tc.key) {
+					got = append(got, kv)
+				}
+			}
+
+			require.Empty(t, got)
+		})
+	}
 }
 
 // TestServer_SafeArgs_CrossServerFiltering tests that arguments containing cross-server

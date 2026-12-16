@@ -746,28 +746,23 @@ func (s *Server) filterEnv(env []string) []string {
 			continue // Probably a malformed entry, ignore.
 		}
 
-		key := strings.ToUpper(kv[:idx])
+		key := kv[:idx]
 		value := kv[idx+1:]
 
+		// A prefix names a server or mcpd itself, so it is read without regard to case.
+		upperKey := strings.ToUpper(key)
+
 		// Specifically for another server (drop).
-		if strings.HasPrefix(key, appPrefix) && !strings.HasPrefix(key, serverPrefix) {
+		if strings.HasPrefix(upperKey, appPrefix) && !strings.HasPrefix(upperKey, serverPrefix) {
 			continue // Ignored
 		}
 
 		// We don't allow any MCP server to be given access to mcpd application level variables.
-		if strings.HasPrefix(key, reservedAppPrefix) && !strings.HasPrefix(key, appPrefix) {
+		if strings.HasPrefix(upperKey, reservedAppPrefix) && !strings.HasPrefix(upperKey, appPrefix) {
 			continue // Ignored
 		}
 
-		// Check for cross-server references, preferring raw (unexpanded) values when available.
-		// This catches both:
-		// 1. Server config vars that reference other servers (checked via RawEnv)
-		// 2. Any env var whose value contains cross-server references
-		checkValue := value
-		if rawValue, exists := s.RawEnv[key]; exists {
-			checkValue = rawValue // Use raw value if this var came from server config
-		}
-		if containsIllegalReference(srvName, checkValue) {
+		if s.referencesAnotherServer(srvName, key, value) {
 			continue // Ignored - contains cross-server reference
 		}
 
@@ -826,4 +821,22 @@ func (s *Server) filterVolumes(volumes []Volume) []Volume {
 	}
 
 	return filtered
+}
+
+// referencesAnotherServer reports whether the variable named key refers to an environment variable
+// belonging to a server other than srvName, or to mcpd itself.
+//
+// A reference survives only in the stored value, because resolving one replaces it with the value it
+// names. A stored value therefore decides when the server configured one for key, and the resolved
+// value decides for a variable the server inherited.
+//
+// NOTE: A stored key must be matched exactly, because only an exact match shows that the stored value
+// produced this variable. An environment holds two names differing only by case as two variables, so a
+// key that matches a stored key without regard to case can still name an inherited variable.
+func (s *Server) referencesAnotherServer(srvName string, key string, resolved string) bool {
+	if stored, ok := s.RawEnv[key]; ok {
+		return containsIllegalReference(srvName, stored)
+	}
+
+	return containsIllegalReference(srvName, resolved)
 }
