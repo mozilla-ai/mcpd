@@ -9,7 +9,11 @@ on:
 
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -22,8 +26,9 @@ jobs:
       - name: Install dependencies
         run: go mod download
 
-      # The test run is Linux-only, so the //go:build windows files are never compiled by it.
+      # The Linux run never compiles the //go:build windows files, so vet them explicitly.
       - name: Vet the Windows build
+        if: runner.os == 'Linux'
         run: GOOS=windows go vet ./...
 
       - name: Run tests

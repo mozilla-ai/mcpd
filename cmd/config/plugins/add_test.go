@@ -3,6 +3,7 @@ package plugins
 import (
 	"bytes"
 	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -12,18 +13,15 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/config"
 )
 
-// createTempConfigFile creates a temporary config file for testing.
+// createTempConfigFile writes a minimal config file in a directory removed when the test ends,
+// and returns its path.
 func createTempConfigFile(t *testing.T) string {
 	t.Helper()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	path := filepath.Join(t.TempDir(), ".mcpd.toml")
+	require.NoError(t, os.WriteFile(path, []byte("servers = []\n"), 0o644))
 
-	// Write minimal valid config.
-	content := "servers = []\n"
-	require.NoError(t, os.WriteFile(tempFile.Name(), []byte(content), 0o644))
-
-	return tempFile.Name()
+	return path
 }
 
 // mockLoaderFromFile creates a mock loader that loads from a real temp file.
