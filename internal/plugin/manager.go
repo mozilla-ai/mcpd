@@ -78,7 +78,11 @@ const (
 	networkUnix = "unix"
 
 	// unixSchemePrefix is the gRPC target prefix for a Unix socket address.
-	unixSchemePrefix = "unix://"
+	//
+	// NOTE: The opaque form carries the path after the colon rather than in the authority,
+	// which an address holding a Windows drive letter needs: an authority is parsed as
+	// host and port, so the drive letter's colon makes the target unparseable.
+	unixSchemePrefix = "unix:"
 )
 
 // errSocketPathTooLong is returned when a plugin socket path is longer than maxUnixSocketPathLen.

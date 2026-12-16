@@ -2,6 +2,7 @@ package plugin
 
 import (
 	"context"
+	"net/url"
 	"os"
 	"path/filepath"
 	"testing"
@@ -68,4 +69,48 @@ func TestSocketAddress_FitsUnderTheRealTempDir(t *testing.T) {
 	address, err := socketAddress(dir, "a-plugin-with-a-fairly-long-name", 1)
 	require.NoError(t, err)
 	require.LessOrEqual(t, len(address), maxUnixSocketPathLen)
+}
+
+// TestFormatDialAddress_MeetsTheResolverContract checks the two things the gRPC Unix resolver
+// requires of a target: the URL has to parse, and it has to carry an empty authority, because the
+// resolver refuses a target that names one. The socket path reaches the resolver as the URL's
+// path or, when the path is empty, its opaque part.
+//
+// The addresses are written out rather than built from the running platform, so each form is
+// checked everywhere instead of only on the platform that produces it.
+func TestFormatDialAddress_MeetsTheResolverContract(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		address string
+	}{
+		{
+			name:    "a Unix socket path",
+			address: "/tmp/mcpd-plugins-1/a-plugin-1.sock",
+		},
+		{
+			name:    "a Windows socket path, whose drive letter holds a colon",
+			address: `C:\Users\someone\AppData\Local\Temp\mcpd-plugins-1\a-plugin-1.sock`,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := newTestManager(t, "")
+
+			target, err := url.Parse(m.formatDialAddress(networkUnix, tc.address))
+			require.NoError(t, err, "the target must parse as a URL")
+			require.Equal(t, networkUnix, target.Scheme)
+			require.Empty(t, target.Host, "the resolver refuses a target that names an authority")
+
+			endpoint := target.Path
+			if endpoint == "" {
+				endpoint = target.Opaque
+			}
+			require.Equal(t, tc.address, endpoint, "the resolver must see the socket path unchanged")
+		})
+	}
 }

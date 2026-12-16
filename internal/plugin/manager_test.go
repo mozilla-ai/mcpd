@@ -249,7 +249,7 @@ func TestManager_formatDialAddress_UnixNetwork(t *testing.T) {
 
 	address := "/tmp/test.sock"
 	result := m.formatDialAddress(networkUnix, address)
-	require.Equal(t, "unix:///tmp/test.sock", result)
+	require.Equal(t, "unix:/tmp/test.sock", result)
 }
 
 func TestManager_formatDialAddress_EmptyAddress(t *testing.T) {
@@ -261,7 +261,7 @@ func TestManager_formatDialAddress_EmptyAddress(t *testing.T) {
 	require.NoError(t, err)
 
 	result := m.formatDialAddress(networkUnix, "")
-	require.Equal(t, "unix://", result)
+	require.Equal(t, "unix:", result)
 }
 
 func TestManager_generateAddress_ReturnsValidFormat(t *testing.T) {
