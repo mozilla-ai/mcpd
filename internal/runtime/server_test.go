@@ -2308,3 +2308,60 @@ package = "uvx::other@1.0.0"
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "duplicate server name")
 }
+
+// TestAggregateConfigs_RefusesNamesSharingOneEnvPrefix covers a pair of names that the key rule
+// accepts. A hyphen and an underscore both become an underscore in the environment variable prefix,
+// so each server would resolve the other's values under that prefix.
+func TestAggregateConfigs_RefusesNamesSharingOneEnvPrefix(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, ".mcpd.toml")
+
+	content := `[[servers]]
+name = "my-server"
+package = "uvx::example@1.0.0"
+
+[[servers]]
+name = "my_server"
+package = "uvx::other@1.0.0"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+
+	cfg, err := (&config.DefaultLoader{}).Load(configPath)
+	require.NoError(t, err)
+
+	execCtx := context.NewExecutionContextConfig(filepath.Join(dir, "secrets.toml"))
+
+	_, err = AggregateConfigs(cfg, execCtx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "environment variable prefix")
+}
+
+// TestAggregateConfigs_AcceptsDistinctEnvPrefixes confirms the prefix rule does not reach a pair of
+// names that resolve different prefixes.
+func TestAggregateConfigs_AcceptsDistinctEnvPrefixes(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, ".mcpd.toml")
+
+	content := `[[servers]]
+name = "my-server"
+package = "uvx::example@1.0.0"
+
+[[servers]]
+name = "my-other-server"
+package = "uvx::other@1.0.0"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+
+	cfg, err := (&config.DefaultLoader{}).Load(configPath)
+	require.NoError(t, err)
+
+	execCtx := context.NewExecutionContextConfig(filepath.Join(dir, "secrets.toml"))
+
+	servers, err := AggregateConfigs(cfg, execCtx)
+	require.NoError(t, err)
+	require.Len(t, servers, 2)
+}
