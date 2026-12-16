@@ -12,9 +12,14 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/config"
 )
 
-// fixtureModeHealthy is the fixture plugin mode that serves the plugin protocol normally.
-// It mirrors the mode constant of the same value in testdata/fixtureplugin/main.go.
-const fixtureModeHealthy = "healthy"
+// The fixture plugin modes mirror the mode constants in testdata/fixtureplugin/main.go.
+// The value is baked into each fixture binary at build time via -ldflags "-X main.mode=...".
+const (
+	fixtureModeCheckReadyFail               = "checkready-fail"
+	fixtureModeCheckReadyFailWithDescendant = "checkready-fail-with-descendant"
+	fixtureModeConfigureFail                = "configure-fail"
+	fixtureModeHealthy                      = "healthy"
+)
 
 // buildFixturePlugin compiles testdata/fixtureplugin into a directory removed when the test ends,
 // with mode baked in via -ldflags, and returns the binary's path.
@@ -49,16 +54,6 @@ func fixtureBinaryExt() string {
 	return ""
 }
 
-// skipIfShort skips an integration test under -short, since each one compiles and spawns
-// a real plugin binary.
-func skipIfShort(t *testing.T) {
-	t.Helper()
-
-	if testing.Short() {
-		t.Skip("skipping plugin process integration test in -short mode")
-	}
-}
-
 // fixturePluginName returns the name executable discovery registers binaryPath under,
 // which is the name a plugin configuration entry has to carry.
 func fixturePluginName(binaryPath string) string {
@@ -77,6 +72,16 @@ func newTestManagerWithPlugin(t *testing.T, binaryPath string) *Manager {
 			Flows: []config.Flow{config.FlowRequest},
 		}},
 	})
+}
+
+// skipIfShort skips an integration test under -short, since each one compiles and spawns
+// a real plugin binary.
+func skipIfShort(t *testing.T) {
+	t.Helper()
+
+	if testing.Short() {
+		t.Skip("skipping plugin process integration test in -short mode")
+	}
 }
 
 // testSocketDir returns the current socket directory of m, or an empty string if m has none.

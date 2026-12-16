@@ -3,7 +3,6 @@ package plugin
 import (
 	"context"
 	"net/url"
-	"os"
 	"path/filepath"
 	"testing"
 
@@ -54,21 +53,6 @@ func TestManager_StartPlugins_RunsAPluginOverAUnixSocket(t *testing.T) {
 
 	require.NoDirExists(t, socketDir, "stopping the plugins removes the socket directory")
 	require.Empty(t, testSocketDir(t, m), "the next start creates a new socket directory")
-}
-
-// TestSocketAddress_FitsUnderTheRealTempDir checks that a socket address built under the
-// platform's own temporary directory fits the path limit, since the limit is the reason
-// generateAddress can fail at all.
-func TestSocketAddress_FitsUnderTheRealTempDir(t *testing.T) {
-	t.Parallel()
-
-	dir, err := os.MkdirTemp("", socketDirPattern)
-	require.NoError(t, err)
-	t.Cleanup(func() { _ = os.RemoveAll(dir) })
-
-	address, err := socketAddress(dir, "a-plugin-with-a-fairly-long-name", 1)
-	require.NoError(t, err)
-	require.LessOrEqual(t, len(address), maxUnixSocketPathLen)
 }
 
 // TestFormatDialAddress_MeetsTheResolverContract checks the two things the gRPC Unix resolver

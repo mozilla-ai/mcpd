@@ -137,7 +137,7 @@ func TestManager_StopPlugins_RemovesSocketDirectoryAndNextStartMakesANewOne(t *t
 	_, err := m.StartPlugins(context.Background())
 	require.NoError(t, err)
 	firstDir := testSocketDir(t, m)
-	plg := m.plugins[filepath.Base(binaryPath)]
+	plg := m.plugins[fixturePluginName(binaryPath)]
 	require.NotNil(t, plg)
 	require.Equal(t, firstDir, filepath.Dir(plg.address))
 	require.FileExists(t, plg.address)

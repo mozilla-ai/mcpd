@@ -335,6 +335,21 @@ func TestManager_generateAddress_RejectsPathOverLengthLimit(t *testing.T) {
 	require.ErrorContains(t, err, "TMPDIR")
 }
 
+// TestSocketAddress_FitsUnderTheRealTempDir checks that a socket address built under the
+// platform's own temporary directory fits the path limit, since the limit is the reason
+// generateAddress can fail at all.
+func TestSocketAddress_FitsUnderTheRealTempDir(t *testing.T) {
+	t.Parallel()
+
+	dir, err := os.MkdirTemp("", socketDirPattern)
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = os.RemoveAll(dir) })
+
+	address, err := socketAddress(dir, "a-plugin-with-a-fairly-long-name", 1)
+	require.NoError(t, err)
+	require.LessOrEqual(t, len(address), maxUnixSocketPathLen)
+}
+
 func TestSocketAddress_ShortensNameToFit(t *testing.T) {
 	t.Parallel()
 

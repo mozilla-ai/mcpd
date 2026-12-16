@@ -24,15 +24,6 @@ import (
 // (process groups, the null signal, pgrep/pkill) to match the
 // process_unix.go / process_windows.go split of the code under test.
 
-// fixtureModeConfigureFail and friends mirror the mode constants in
-// testdata/fixtureplugin/main.go; the value is baked into each fixture
-// binary at build time via -ldflags "-X main.mode=...".
-const (
-	fixtureModeConfigureFail                = "configure-fail"
-	fixtureModeCheckReadyFail               = "checkready-fail"
-	fixtureModeCheckReadyFailWithDescendant = "checkready-fail-with-descendant"
-)
-
 func TestManager_startPlugin_CleansUpDescendantWithinDeadline(t *testing.T) {
 	skipIfShort(t)
 	t.Parallel()
