@@ -17,8 +17,6 @@ import (
 	"testing"
 
 	"github.com/stretchr/testify/require"
-
-	"github.com/mozilla-ai/mcpd/internal/config"
 )
 
 const (
@@ -319,21 +317,6 @@ func copyTestBinaryForNobody(t *testing.T) string {
 	require.NoError(t, os.WriteFile(helper, data, 0o755))
 	require.NoError(t, os.Chmod(helper, 0o755))
 	return helper
-}
-
-// newTestManagerWithPlugin returns a Manager that StartPlugins can use. Its
-// configuration has one authentication plugin: the binary at binaryPath. A
-// cleanup calls StopPlugins.
-func newTestManagerWithPlugin(t *testing.T, binaryPath string) *Manager {
-	t.Helper()
-
-	return newTestManagerWithConfig(t, &config.PluginConfig{
-		Dir: filepath.Dir(binaryPath),
-		Authentication: []config.PluginEntry{{
-			Name:  filepath.Base(binaryPath),
-			Flows: []config.Flow{config.FlowRequest},
-		}},
-	})
 }
 
 // startTestPlugin starts the fixture at binaryPath with startPlugin and

@@ -4,9 +4,12 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
+
+	"github.com/mozilla-ai/mcpd/internal/config"
 )
 
 // fixtureModeHealthy is the fixture plugin mode that serves the plugin protocol normally.
@@ -54,4 +57,34 @@ func skipIfShort(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping plugin process integration test in -short mode")
 	}
+}
+
+// fixturePluginName returns the name executable discovery registers binaryPath under,
+// which is the name a plugin configuration entry has to carry.
+func fixturePluginName(binaryPath string) string {
+	return strings.TrimSuffix(filepath.Base(binaryPath), fixtureBinaryExt())
+}
+
+// newTestManagerWithPlugin returns a Manager that StartPlugins can use. Its configuration has
+// one authentication plugin: the binary at binaryPath. A cleanup calls StopPlugins.
+func newTestManagerWithPlugin(t *testing.T, binaryPath string) *Manager {
+	t.Helper()
+
+	return newTestManagerWithConfig(t, &config.PluginConfig{
+		Dir: filepath.Dir(binaryPath),
+		Authentication: []config.PluginEntry{{
+			Name:  fixturePluginName(binaryPath),
+			Flows: []config.Flow{config.FlowRequest},
+		}},
+	})
+}
+
+// testSocketDir returns the current socket directory of m, or an empty string if m has none.
+func testSocketDir(t *testing.T, m *Manager) string {
+	t.Helper()
+
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+
+	return m.socketDir
 }

@@ -227,16 +227,6 @@ func newFixturePlugin(t *testing.T, mode string) string {
 	return binaryPath
 }
 
-// testSocketDir returns the current socket directory of m, or an empty
-// string if m has none.
-func testSocketDir(t *testing.T, m *Manager) string {
-	t.Helper()
-
-	m.mu.RLock()
-	defer m.mu.RUnlock()
-	return m.socketDir
-}
-
 // processAlive reports whether pid refers to a running process, by sending
 // it the null signal (syscall.Signal(0)): this checks for existence and
 // permission without actually signalling the process.
