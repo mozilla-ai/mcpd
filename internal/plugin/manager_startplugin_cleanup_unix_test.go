@@ -24,11 +24,10 @@ import (
 // (process groups, the null signal, pgrep/pkill) to match the
 // process_unix.go / process_windows.go split of the code under test.
 
-// fixtureModeHealthy and friends mirror the mode constants in
+// fixtureModeConfigureFail and friends mirror the mode constants in
 // testdata/fixtureplugin/main.go; the value is baked into each fixture
 // binary at build time via -ldflags "-X main.mode=...".
 const (
-	fixtureModeHealthy                      = "healthy"
 	fixtureModeConfigureFail                = "configure-fail"
 	fixtureModeCheckReadyFail               = "checkready-fail"
 	fixtureModeCheckReadyFailWithDescendant = "checkready-fail-with-descendant"
@@ -216,28 +215,13 @@ func killAllRunningFor(t *testing.T, binaryPath string) {
 	t.Errorf("running pkill for %q: %v", binaryPath, err)
 }
 
-// newFixturePlugin compiles testdata/fixtureplugin into t.TempDir() with the
-// given behaviour baked in via -ldflags, registers a cleanup that kills any
-// process still running from it, and returns the binary's path. Each test
-// builds exactly the one binary it uses, so no test pays for another's
-// compile, and the unique path keeps pgrep and pkill matches separate
-// between parallel tests.
+// newFixturePlugin builds the fixture plugin in the given mode and registers a cleanup that
+// kills any process still running from it, so a test that spawns descendants cannot leave them
+// behind. The unique binary path keeps pgrep and pkill matches separate between parallel tests.
 func newFixturePlugin(t *testing.T, mode string) string {
 	t.Helper()
 
-	srcDir, err := filepath.Abs("testdata/fixtureplugin")
-	require.NoError(t, err, "resolving fixture plugin source dir")
-
-	// Keep the path unique even when parallel tests use the same fixture
-	// mode, so pgrep and pkill match only the processes of this test.
-	binary, err := os.CreateTemp(t.TempDir(), "fixture-*")
-	require.NoError(t, err)
-	require.NoError(t, binary.Close())
-	binaryPath := binary.Name()
-	cmd := exec.Command("go", "build", "-ldflags", "-X main.mode="+mode, "-o", binaryPath, srcDir)
-	output, err := cmd.CombinedOutput()
-	require.NoError(t, err, "building fixture plugin in mode %q:\n%s", mode, output)
-
+	binaryPath := buildFixturePlugin(t, mode)
 	t.Cleanup(func() { killAllRunningFor(t, binaryPath) })
 
 	return binaryPath
@@ -267,14 +251,4 @@ func processAlive(t *testing.T, pid int) bool {
 		return false
 	}
 	return proc.Signal(syscall.Signal(0)) == nil
-}
-
-// skipIfShort skips the integration tests in this file under -short, since
-// each one compiles and spawns a real plugin binary.
-func skipIfShort(t *testing.T) {
-	t.Helper()
-
-	if testing.Short() {
-		t.Skip("skipping plugin process integration test in -short mode")
-	}
 }
