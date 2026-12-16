@@ -606,7 +606,14 @@ func (m *Manager) startPlugin(ctx context.Context, name string, binaryPath strin
 		go func() { waitDone <- cmd.Wait() }()
 		select {
 		case waitErr := <-waitDone:
-			if waitErr != nil && !errors.Is(waitErr, os.ErrProcessDone) && !isExpectedShutdownError(waitErr, true) {
+			// The kill above means the exit status cannot say whether the
+			// plugin itself failed, so record it either way: a plugin that
+			// died during startup carries its reason here.
+			switch {
+			case waitErr == nil, errors.Is(waitErr, os.ErrProcessDone):
+			case isExpectedShutdownError(waitErr, true):
+				l.Debug("plugin process exit", "status", waitErr)
+			default:
 				l.Warn("failed to reap plugin process", "error", waitErr)
 			}
 		case <-time.After(pluginReapTimeout):
