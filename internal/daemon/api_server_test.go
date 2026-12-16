@@ -46,6 +46,31 @@ func (c *mockMCPClientWithToolResult) ListTools(
 	}, nil
 }
 
+// mockMCPClientWithSlashTool reports one tool whose name holds a path separator, so a caller has to
+// percent-encode it to keep the name one path segment.
+type mockMCPClientWithSlashTool struct {
+	*mockMCPClient
+}
+
+func (c *mockMCPClientWithSlashTool) CallTool(
+	_ context.Context,
+	_ mcp.CallToolRequest,
+) (*mcp.CallToolResult, error) {
+	return &mcp.CallToolResult{
+		Content: []mcp.Content{mcp.TextContent{Type: "text", Text: "ok"}},
+	}, nil
+}
+
+// ListTools reports the tools the handler is built with.
+func (c *mockMCPClientWithSlashTool) ListTools(
+	_ context.Context,
+	_ mcp.ListToolsRequest,
+) (*mcp.ListToolsResult, error) {
+	return &mcp.ListToolsResult{
+		Tools: []mcp.Tool{{Name: "a/b"}},
+	}, nil
+}
+
 // newTestAPIHandler builds the full API handler for a daemon bound to a loopback address.
 func newTestAPIHandler(t *testing.T, opt ...APIOption) http.Handler {
 	t.Helper()
@@ -58,9 +83,22 @@ func newTestAPIHandler(t *testing.T, opt ...APIOption) http.Handler {
 func newTestAPIHandlerForAddr(t *testing.T, addr string, opt ...APIOption) http.Handler {
 	t.Helper()
 
+	return newTestAPIHandlerForServer(t, addr, domain.ServerName("notes"), opt...)
+}
+
+// newTestAPIHandlerForServer builds the full API handler for a daemon bound to addr, with name
+// registered as its only server.
+func newTestAPIHandlerForServer(
+	t *testing.T,
+	addr string,
+	name domain.ServerName,
+	opt ...APIOption,
+) http.Handler {
+	t.Helper()
+
 	clients := NewClientManager()
 	clients.Add(
-		domain.ServerName("notes"),
+		name,
 		&mockMCPClientWithToolResult{mockMCPClient: &mockMCPClient{}},
 		[]domain.ToolName{"write_note", "read_note"},
 	)
@@ -68,7 +106,7 @@ func newTestAPIHandlerForAddr(t *testing.T, addr string, opt ...APIOption) http.
 	deps, err := NewAPIDependencies(
 		hclog.NewNullLogger(),
 		clients,
-		NewHealthTracker([]domain.ServerName{"notes"}),
+		NewHealthTracker([]domain.ServerName{name}),
 		addr,
 	)
 	require.NoError(t, err)
@@ -361,6 +399,220 @@ func TestAPIServer_LocalClientStillServed(t *testing.T) {
 	require.Contains(t, rec.Body.String(), "notes")
 }
 
+// TestAPIServer_PluginSeesCanonicalPath covers a plugin that compares request paths exactly. Every
+// spelling the API accepts for one tool must reach the plugin as one path, or a plugin that refuses
+// that path admits another spelling of it.
+func TestAPIServer_PluginSeesCanonicalPath(t *testing.T) {
+	t.Parallel()
+
+	// The configured name carries case, so a rewrite to the configured spelling is distinguishable
+	// from a rewrite to lower case.
+	const configuredName = "Notes"
+
+	canonical := "/api/v1/servers/" + configuredName + "/tools/write_note"
+
+	tests := []struct {
+		name    string
+		path    string
+		refused bool
+	}{
+		{
+			name: "canonical path",
+			path: canonical,
+		},
+		{
+			name: "trailing slash",
+			path: canonical + "/",
+		},
+		{
+			name: "upper case server name",
+			path: "/api/v1/servers/NOTES/tools/write_note",
+		},
+		{
+			name: "lower case server name",
+			path: "/api/v1/servers/notes/tools/write_note",
+		},
+		{
+			name:    "trailing space in server name",
+			path:    "/api/v1/servers/Notes%20/tools/write_note",
+			refused: true,
+		},
+		{
+			name:    "leading space in server name",
+			path:    "/api/v1/servers/%20Notes/tools/write_note",
+			refused: true,
+		},
+		{
+			name:    "trailing tab in server name",
+			path:    "/api/v1/servers/Notes%09/tools/write_note",
+			refused: true,
+		},
+		{
+			name:    "trailing space in tool name",
+			path:    canonical + "%20",
+			refused: true,
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var seen []string
+			recordPath := func(_ context.Context) (func(http.Handler) http.Handler, error) {
+				return func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						seen = append(seen, r.URL.Path)
+						next.ServeHTTP(w, r)
+					})
+				}, nil
+			}
+
+			handler := newTestAPIHandlerForServer(
+				t,
+				testLocalAddr,
+				domain.ServerName(configuredName),
+				WithMiddlewareProvider(recordPath),
+			)
+
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{}`))
+			req.Host = testLocalAddr
+			req.Header.Set("Content-Type", "application/json")
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			if tc.refused {
+				require.Equal(t, http.StatusBadRequest, rec.Code)
+				require.Empty(t, seen, "a refused spelling must not reach a plugin")
+
+				return
+			}
+
+			require.Equal(t, http.StatusOK, rec.Code, "spelling must reach the tool")
+			require.Equal(t, []string{canonical}, seen)
+		})
+	}
+}
+
+// TestAPIServer_EncodedSeparatorIsNotATrailingSlash covers an encoded separator at the end of a tool
+// name. It belongs to the name, so it names a tool the server does not report rather than naming the
+// tool it is appended to.
+func TestAPIServer_EncodedSeparatorIsNotATrailingSlash(t *testing.T) {
+	t.Parallel()
+
+	var seen []string
+	recordPath := func(_ context.Context) (func(http.Handler) http.Handler, error) {
+		return func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				seen = append(seen, r.URL.Path)
+				next.ServeHTTP(w, r)
+			})
+		}, nil
+	}
+
+	handler := newTestAPIHandler(t, WithMiddlewareProvider(recordPath))
+
+	req := httptest.NewRequest(
+		http.MethodPost,
+		"/api/v1/servers/notes/tools/write_note%2F",
+		strings.NewReader(`{}`),
+	)
+	req.Host = testLocalAddr
+	req.Header.Set("Content-Type", "application/json")
+
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+
+	require.GreaterOrEqual(t, rec.Code, http.StatusBadRequest, "must not reach the tool")
+	require.Equal(t, []string{"/api/v1/servers/notes/tools/write_note/"}, seen)
+}
+
+// TestAPIServer_PluginSeesCanonicalPathWithEncodedSeparator covers a tool whose name holds a path
+// separator, which a caller sends percent-encoded. The encoding is what keeps the name one path
+// segment, so canonicalizing the path must not decode it away.
+func TestAPIServer_PluginSeesCanonicalPathWithEncodedSeparator(t *testing.T) {
+	t.Parallel()
+
+	const (
+		configuredName = "Notes"
+		toolName       = "a/b"
+	)
+
+	// The plugin reads the decoded path, so one segment holding an encoded separator reaches it as
+	// two. No route nests under a tool name, so no other route carries that path.
+	canonical := "/api/v1/servers/" + configuredName + "/tools/" + toolName
+
+	tests := []struct {
+		name string
+		path string
+	}{
+		{
+			name: "configured case server name",
+			path: "/api/v1/servers/Notes/tools/a%2Fb",
+		},
+		{
+			name: "upper case server name",
+			path: "/api/v1/servers/NOTES/tools/a%2Fb",
+		},
+		{
+			name: "lower case server name",
+			path: "/api/v1/servers/notes/tools/a%2Fb",
+		},
+		{
+			name: "trailing slash after an encoded separator",
+			path: "/api/v1/servers/notes/tools/a%2Fb/",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			var seen []string
+			recordPath := func(_ context.Context) (func(http.Handler) http.Handler, error) {
+				return func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						seen = append(seen, r.URL.Path)
+						next.ServeHTTP(w, r)
+					})
+				}, nil
+			}
+
+			clients := NewClientManager()
+			clients.Add(
+				domain.ServerName(configuredName),
+				&mockMCPClientWithSlashTool{mockMCPClient: &mockMCPClient{}},
+				[]domain.ToolName{toolName},
+			)
+
+			deps, err := NewAPIDependencies(
+				hclog.NewNullLogger(),
+				clients,
+				NewHealthTracker([]domain.ServerName{configuredName}),
+				testLocalAddr,
+			)
+			require.NoError(t, err)
+
+			server, err := NewAPIServer(deps, WithMiddlewareProvider(recordPath))
+			require.NoError(t, err)
+
+			handler, _, err := server.handler(context.Background())
+			require.NoError(t, err)
+
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(`{}`))
+			req.Host = testLocalAddr
+			req.Header.Set("Content-Type", "application/json")
+
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+
+			require.Equal(t, http.StatusOK, rec.Code, "spelling must reach the tool")
+			require.Equal(t, []string{canonical}, seen)
+		})
+	}
+}
+
 // TestAPIServer_RebindingReadRefused covers the case an origin allowlist cannot see. A browser
 // omits Origin on a same-origin GET, and a rebound page is same-origin with the daemon.
 func TestAPIServer_RebindingReadRefused(t *testing.T) {
@@ -483,6 +735,21 @@ func TestAPIServer_SameOriginCallServed(t *testing.T) {
 	newTestAPIHandler(t).ServeHTTP(rec, req)
 
 	require.Equal(t, http.StatusOK, rec.Code)
+}
+
+// TestAPIServer_TrailingSlashStillServed covers a client that addresses a collection route with a
+// trailing slash, which the API has always read as the route without one.
+func TestAPIServer_TrailingSlashStillServed(t *testing.T) {
+	t.Parallel()
+
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/servers/", nil)
+	req.Host = testLocalAddr
+
+	rec := httptest.NewRecorder()
+	newTestAPIHandler(t).ServeHTTP(rec, req)
+
+	require.Equal(t, http.StatusOK, rec.Code)
+	require.Contains(t, rec.Body.String(), "notes")
 }
 
 // TestAPIServer_WildcardOriginPermitsCalls covers an operator who allowed every origin. The

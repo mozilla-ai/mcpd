@@ -6,10 +6,14 @@ import (
 	"net"
 	"net/http"
 	"net/netip"
+	"net/url"
 	"slices"
 	"strings"
 
 	"github.com/danielgtaylor/huma/v2"
+
+	"github.com/mozilla-ai/mcpd/internal/api"
+	"github.com/mozilla-ai/mcpd/internal/contracts"
 )
 
 // contentTypeJSON is the only media type the API accepts for a request body.
@@ -202,6 +206,54 @@ func requireAllowedOrigin(allowed []string) func(http.Handler) http.Handler {
 				)
 
 				return
+			}
+
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// requireCanonicalPath rewrites a request path to the one spelling the API resolves it to, and
+// refuses a path the API resolves to nothing.
+//
+// NOTE: A plugin reads the path before the API routes the request. Several spellings reach one route,
+// so a plugin that compares paths exactly sees one path only because this rewrite precedes it.
+// Without it, a plugin refusing one spelling of a tool admits every other spelling of that tool.
+func requireCanonicalPath(servers contracts.MCPClientAccessor) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			escaped := r.URL.EscapedPath()
+
+			canonical, ok := api.CanonicalPath(escaped, servers.List())
+			if !ok {
+				writeProblem(
+					w,
+					http.StatusBadRequest,
+					"Bad Request",
+					"Request path must not contain a segment with surrounding whitespace.",
+				)
+
+				return
+			}
+
+			if canonical != escaped {
+				// Parsing keeps the decoded and escaped forms in step, so an encoded separator stays
+				// inside the segment the router matches it in.
+				parsed, err := url.Parse(canonical)
+				if err != nil {
+					writeProblem(
+						w,
+						http.StatusBadRequest,
+						"Bad Request",
+						"Request path could not be read.",
+					)
+
+					return
+				}
+
+				r = r.Clone(r.Context())
+				r.URL.Path = parsed.Path
+				r.URL.RawPath = parsed.RawPath
 			}
 
 			next.ServeHTTP(w, r)

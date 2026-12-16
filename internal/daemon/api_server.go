@@ -12,7 +12,6 @@ import (
 	"github.com/danielgtaylor/huma/v2"
 	"github.com/danielgtaylor/huma/v2/adapters/humachi"
 	"github.com/go-chi/chi/v5"
-	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/cors"
 	"github.com/hashicorp/go-hclog"
 
@@ -117,7 +116,6 @@ func (a *APIServer) applyCORS(mux *chi.Mux) {
 func (a *APIServer) handler(ctx context.Context) (http.Handler, string, error) {
 	// Create router.
 	mux := chi.NewMux()
-	mux.Use(middleware.StripSlashes)
 
 	// Refuse a host the daemon does not serve, ahead of every other check so a rebinding page
 	// cannot reach the preflight handler either.
@@ -134,6 +132,10 @@ func (a *APIServer) handler(ctx context.Context) (http.Handler, string, error) {
 
 	// Reject non-JSON bodies before any plugin or handler reads the request.
 	mux.Use(requireJSONContentType)
+
+	// Give every spelling of one route to the plugins as one path, so a plugin that refuses a path
+	// cannot be passed another spelling of it.
+	mux.Use(requireCanonicalPath(a.clientManager))
 
 	// Initialize and apply middleware (plugins or no-op).
 	middlewareFunc, err := a.middlewareProvider(ctx)
