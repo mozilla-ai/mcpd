@@ -1640,6 +1640,14 @@ func TestDaemon_ReloadServers_DoesNotRecordFailedServers(t *testing.T) {
 		}
 	}
 
+	// A tools-only change routes the server to the update-tools path rather than to a restart.
+	serverWithTools := func(name string, version string, tools []string) runtime.Server {
+		srv := server(name, version)
+		srv.Tools = tools
+
+		return srv
+	}
+
 	tests := []struct {
 		name        string
 		current     []runtime.Server
@@ -1667,6 +1675,13 @@ func TestDaemon_ReloadServers_DoesNotRecordFailedServers(t *testing.T) {
 			current:     []runtime.Server{server("broken", "1.0.0")},
 			incoming:    []runtime.Server{server("broken", "2.0.0")},
 			expectedErr: "restart-stop broken",
+			retryErr:    "add broken",
+		},
+		{
+			name:        "server that is not running fails to update its tools",
+			current:     []runtime.Server{server("broken", "1.0.0")},
+			incoming:    []runtime.Server{serverWithTools("broken", "1.0.0", []string{"tool", "extra"})},
+			expectedErr: "update-tools broken",
 			retryErr:    "add broken",
 		},
 	}

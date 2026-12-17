@@ -775,6 +775,7 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 		if err := d.clientManager.UpdateTools(srv.Name(), srv.AllowedTools()); err != nil {
 			d.logger.Error("Failed to update tools", "server", srv.Name(), "error", err)
 			errs = append(errs, fmt.Errorf("update-tools %s: %w", srv.Name(), err))
+			failed[srv.Name().Key()] = struct{}{}
 		} else {
 			d.logger.Info("Updated tools", "server", srv.Name(), "tools", srv.Tools)
 		}
