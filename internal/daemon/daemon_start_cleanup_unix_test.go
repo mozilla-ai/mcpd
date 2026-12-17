@@ -84,7 +84,6 @@ func TestDaemon_StartMCPServer_HealthyServerSurvives(t *testing.T) {
 	pid := readPidFile(t, pidFile)
 	process, err := os.FindProcess(pid)
 	require.NoError(t, err)
-	t.Cleanup(func() { _ = process.Kill() })
 	require.NoError(t, process.Signal(syscall.Signal(0)),
 		"a healthy server must still be running after startMCPServer returns")
 }
@@ -132,6 +131,8 @@ func installFakeUvx(t *testing.T, script string) {
 	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
 }
 
+// newStartTestDaemon returns a Daemon configured with a single server that logs to a null logger.
+// A cleanup calls closeAllClients, which waits on the child process of every registered client.
 func newStartTestDaemon(t *testing.T, name, addr string) *Daemon {
 	t.Helper()
 
@@ -146,6 +147,7 @@ func newStartTestDaemon(t *testing.T, name, addr string) *Daemon {
 	require.NoError(t, err)
 	d, err := NewDaemon(deps)
 	require.NoError(t, err)
+	t.Cleanup(d.closeAllClients)
 	return d
 }
 
