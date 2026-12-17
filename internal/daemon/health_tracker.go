@@ -2,8 +2,6 @@ package daemon
 
 import (
 	"fmt"
-	"maps"
-	"slices"
 	"sync"
 	"time"
 
@@ -50,11 +48,16 @@ func (h *HealthTracker) Add(name domain.ServerName) {
 	}
 }
 
-// List returns a copy of all known server health records.
+// List returns independent copies of all known server health records.
 func (h *HealthTracker) List() []domain.ServerHealth {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
-	return slices.Collect(maps.Values(h.statuses))
+
+	var records []domain.ServerHealth
+	for _, health := range h.statuses {
+		records = append(records, health.Clone())
+	}
+	return records
 }
 
 // Remove stops tracking health for a server and removes its health data.
@@ -65,13 +68,13 @@ func (h *HealthTracker) Remove(name domain.ServerName) {
 	delete(h.statuses, name.Key())
 }
 
-// Status returns the health status for a single tracked server.
+// Status returns an independent copy of the health record for a single tracked server.
 func (h *HealthTracker) Status(name domain.ServerName) (domain.ServerHealth, error) {
 	h.mu.RLock()
 	defer h.mu.RUnlock()
 
 	if health, ok := h.statuses[name.Key()]; ok {
-		return health, nil
+		return health.Clone(), nil
 	}
 
 	return domain.ServerHealth{}, fmt.Errorf("%w: %s", errors.ErrHealthNotTracked, name)

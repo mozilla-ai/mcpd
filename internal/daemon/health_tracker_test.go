@@ -714,3 +714,44 @@ func TestHealthTracker_AddKeepsConfiguredNameAndRemoveIgnoresCase(t *testing.T) 
 	h.Remove(domain.ServerName("TIME-SERVER"))
 	require.Empty(t, h.List())
 }
+
+func TestHealthTracker_ReturnsIndependentRecords(t *testing.T) {
+	t.Parallel()
+
+	for name, read := range map[string]func(*testing.T, *HealthTracker) domain.ServerHealth{
+		"Status": func(t *testing.T, tracker *HealthTracker) domain.ServerHealth {
+			t.Helper()
+			health, err := tracker.Status("server")
+			require.NoError(t, err)
+			return health
+		},
+		"List": func(t *testing.T, tracker *HealthTracker) domain.ServerHealth {
+			t.Helper()
+			records := tracker.List()
+			require.Len(t, records, 1)
+			return records[0]
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+
+			tracker := NewHealthTracker([]domain.ServerName{"server"})
+			latency := 100 * time.Millisecond
+			require.NoError(t, tracker.Update("server", domain.HealthStatusOK, &latency))
+
+			health := read(t, tracker)
+			originalLatency := *health.Latency
+			originalChecked := *health.LastChecked
+			originalSuccessful := *health.LastSuccessful
+
+			*health.Latency = 0
+			*health.LastChecked = time.Time{}
+			*health.LastSuccessful = time.Time{}
+
+			current := read(t, tracker)
+			require.Equal(t, originalLatency, *current.Latency)
+			require.Equal(t, originalChecked, *current.LastChecked)
+			require.Equal(t, originalSuccessful, *current.LastSuccessful)
+		})
+	}
+}

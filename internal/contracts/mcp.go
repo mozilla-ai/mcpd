@@ -12,10 +12,10 @@ import (
 // A name is matched by its key, so a lookup does not depend on the case it is given in, and a record
 // reports the name the server was configured with.
 type MCPHealthMonitor interface {
-	// Status returns the health status for a single tracked server.
+	// Status returns an independent copy of the health record for a single tracked server.
 	Status(name domain.ServerName) (domain.ServerHealth, error)
 
-	// List returns a copy of all known server health records.
+	// List returns independent copies of all known server health records.
 	List() []domain.ServerHealth
 
 	// Update records a health check for a tracked server.
