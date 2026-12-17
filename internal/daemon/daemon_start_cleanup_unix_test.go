@@ -133,7 +133,7 @@ func installFakeUvx(t *testing.T, script string) {
 
 // newStartTestDaemon returns a Daemon configured with a single server that logs to a null logger.
 // A cleanup calls closeAllClients, which waits on the child process of every registered client.
-func newStartTestDaemon(t *testing.T, name, addr string) *Daemon {
+func newStartTestDaemon(t *testing.T, name string, addr string) *Daemon {
 	t.Helper()
 
 	server := runtime.Server{
