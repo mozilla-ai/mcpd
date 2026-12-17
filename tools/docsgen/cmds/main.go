@@ -33,9 +33,9 @@ func main() {
 		return
 	}
 
-	for _, name := range []string{flags.EnvVarConfigFile, flags.EnvVarLogPath} {
+	for _, name := range []string{flags.EnvVarConfigFile, flags.EnvVarLogLevel, flags.EnvVarLogPath} {
 		if err := os.Unsetenv(name); err != nil {
-			logger.Error("failed to clear local path for docs generation", "variable", name, "error", err)
+			logger.Error("failed to clear local override for docs generation", "variable", name, "error", err)
 			return
 		}
 	}

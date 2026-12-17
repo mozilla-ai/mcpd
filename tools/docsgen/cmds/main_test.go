@@ -70,6 +70,12 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 			},
 		},
 		{
+			name: "log level override",
+			setup: func(t *testing.T) {
+				t.Setenv(flags.EnvVarLogLevel, "debug")
+			},
+		},
+		{
 			name: "log override",
 			setup: func(t *testing.T) {
 				t.Setenv(flags.EnvVarLogPath, filepath.Join(t.TempDir(), "custom.log"))
@@ -80,6 +86,7 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 			setup: func(t *testing.T) {
 				t.Setenv(flags.EnvRuntimeFile, filepath.Join(t.TempDir(), "custom-secrets.toml"))
 				t.Setenv(flags.EnvVarConfigFile, filepath.Join(t.TempDir(), "custom-config.toml"))
+				t.Setenv(flags.EnvVarLogLevel, "debug")
 				t.Setenv(flags.EnvVarLogPath, filepath.Join(t.TempDir(), "custom.log"))
 			},
 		},
@@ -93,6 +100,7 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 				files.EnvVarXDGConfigHome,
 				flags.EnvRuntimeFile,
 				flags.EnvVarConfigFile,
+				flags.EnvVarLogLevel,
 				flags.EnvVarLogPath,
 			} {
 				t.Setenv(name, "")
@@ -113,6 +121,7 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 
 			runtimeEnv := os.Getenv(flags.EnvRuntimeFile)
 			configEnv := os.Getenv(flags.EnvVarConfigFile)
+			logLevelEnv := os.Getenv(flags.EnvVarLogLevel)
 			logEnv := os.Getenv(flags.EnvVarLogPath)
 			main()
 
@@ -138,6 +147,8 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 				// An absolute default for the log path would name the generating machine.
 				logPathUsage := flagUsageLineForTest(t, string(content), flags.FlagNameLogPath)
 				require.NotContains(t, logPathUsage, "(default", page)
+				logLevelUsage := flagUsageLineForTest(t, string(content), flags.FlagNameLogLevel)
+				require.Contains(t, logLevelUsage, "(default "+strconv.Quote(flags.DefaultLogLevel)+")", page)
 			}
 			for _, name := range []string{"list", "set", "clear", "remove"} {
 				content, err := os.ReadFile("docs/commands/mcpd_config_volumes_" + name + ".md")
@@ -154,6 +165,7 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 			// Normal CLI help still resolves the caller's runtime path.
 			t.Setenv(flags.EnvRuntimeFile, runtimeEnv)
 			t.Setenv(flags.EnvVarConfigFile, configEnv)
+			t.Setenv(flags.EnvVarLogLevel, logLevelEnv)
 			t.Setenv(flags.EnvVarLogPath, logEnv)
 			root, err = cmd.NewRootCmd(&cmd.RootCmd{BaseCmd: &internalcmd.BaseCmd{}})
 			require.NoError(t, err)
@@ -166,6 +178,10 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 			if logEnv != "" {
 				require.Equal(t, logEnv, root.PersistentFlags().Lookup(flags.FlagNameLogPath).DefValue)
 				require.Contains(t, root.PersistentFlags().FlagUsages(), strconv.Quote(logEnv))
+			}
+			if logLevelEnv != "" {
+				level := root.PersistentFlags().Lookup(flags.FlagNameLogLevel).DefValue
+				require.Equal(t, strings.ToUpper(logLevelEnv), level)
 			}
 			search, _, err = root.Find([]string{"search"})
 			require.NoError(t, err)
