@@ -1625,3 +1625,211 @@ func TestServersByNameKey_LastDuplicateWins(t *testing.T) {
 	require.Equal(t, "github", indexed["github"].Name().String())
 	require.Equal(t, "second", indexed["github"].Package)
 }
+
+func TestDaemon_ReloadServers_DoesNotRecordFailedServers(t *testing.T) {
+	t.Parallel()
+
+	// The runtime is unsupported, so starting the server always fails.
+	server := func(name string, version string) runtime.Server {
+		return runtime.Server{
+			ServerEntry: config.ServerEntry{
+				Name:    name,
+				Package: "unsupported::" + name + "@" + version,
+				Tools:   []string{"tool"},
+			},
+		}
+	}
+
+	// A tools-only change routes the server to the update-tools path rather than to a restart.
+	serverWithTools := func(name string, version string, tools []string) runtime.Server {
+		srv := server(name, version)
+		srv.Tools = tools
+
+		return srv
+	}
+
+	tests := []struct {
+		name        string
+		current     []runtime.Server
+		running     bool
+		incoming    []runtime.Server
+		expectedErr string
+		retryErr    string
+	}{
+		{
+			name:        "added server fails to start",
+			incoming:    []runtime.Server{server("broken", "1.0.0")},
+			expectedErr: "add broken",
+			retryErr:    "add broken",
+		},
+		{
+			name:        "restarted server fails to start",
+			current:     []runtime.Server{server("broken", "1.0.0")},
+			running:     true,
+			incoming:    []runtime.Server{server("broken", "2.0.0")},
+			expectedErr: "restart-start broken",
+			retryErr:    "add broken",
+		},
+		{
+			name:        "restarted server fails to stop",
+			current:     []runtime.Server{server("broken", "1.0.0")},
+			incoming:    []runtime.Server{server("broken", "2.0.0")},
+			expectedErr: "restart-stop broken",
+			retryErr:    "add broken",
+		},
+		{
+			name:        "server that is not running fails to update its tools",
+			current:     []runtime.Server{server("broken", "1.0.0")},
+			incoming:    []runtime.Server{serverWithTools("broken", "1.0.0", []string{"tool", "extra"})},
+			expectedErr: "update-tools broken",
+			retryErr:    "add broken",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			deps, err := NewDependencies(
+				hclog.NewNullLogger(),
+				"localhost:8085",
+				append([]runtime.Server{server("other", "1.0.0")}, tc.current...),
+			)
+			require.NoError(t, err)
+			d, err := NewDaemon(deps)
+			require.NoError(t, err)
+
+			if tc.running {
+				d.clientManager.Add("broken", newMockMCPClientWithBehavior(0, nil), []domain.ToolName{"tool"})
+				d.healthTracker.Add("broken")
+			}
+
+			incoming := append([]runtime.Server{server("other", "1.0.0")}, tc.incoming...)
+			err = d.ReloadServers(context.Background(), incoming)
+			require.ErrorContains(t, err, tc.expectedErr)
+			require.Equal(t, []runtime.Server{server("other", "1.0.0")}, d.runtimeServers)
+
+			// Reloading the same configuration must attempt to start the server again.
+			err = d.ReloadServers(context.Background(), incoming)
+			require.ErrorContains(t, err, tc.retryErr)
+		})
+	}
+}
+
+// TestDaemon_ReloadServers_KeepsDrainingServerAcrossConfigChange pins the server whose close is
+// still in flight, because a second configuration change finds no client and a retry would run a
+// second instance beside the process that has not exited.
+func TestDaemon_ReloadServers_KeepsDrainingServerAcrossConfigChange(t *testing.T) {
+	t.Parallel()
+
+	// The runtime is unsupported, so a retry would be visible as a failed start.
+	broken := runtime.Server{
+		ServerEntry: config.ServerEntry{
+			Name:    "broken",
+			Package: "unsupported::broken@1.0.0",
+			Tools:   []string{"tool"},
+		},
+	}
+	restarted := broken
+	restarted.Package = "unsupported::broken@2.0.0"
+	changedAgain := broken
+	changedAgain.Package = "unsupported::broken@3.0.0"
+
+	deps, err := NewDependencies(hclog.NewNullLogger(), "localhost:8089", []runtime.Server{broken})
+	require.NoError(t, err)
+	d, err := NewDaemon(deps)
+	require.NoError(t, err)
+	d.clientShutdownTimeout = 50 * time.Millisecond
+
+	// The close stays in flight for the whole test, so the process never exits.
+	d.clientManager.Add("broken", newMockMCPClientWithBehavior(time.Minute, nil), []domain.ToolName{"tool"})
+	d.healthTracker.Add("broken")
+
+	err = d.ReloadServers(context.Background(), []runtime.Server{restarted})
+	require.ErrorContains(t, err, "failed to stop within timeout")
+
+	// The stop already removed the client, so this change finds none while the process may run.
+	err = d.ReloadServers(context.Background(), []runtime.Server{changedAgain})
+	require.ErrorContains(t, err, "restart-stop broken")
+	require.Equal(t, []runtime.Server{changedAgain}, d.runtimeServers,
+		"a server whose close is still in flight must stay recorded as current")
+
+	// Reloading that configuration must not start a replacement beside the draining process.
+	require.NoError(t, d.ReloadServers(context.Background(), []runtime.Server{changedAgain}),
+		"a reload must not start a server whose close has not finished")
+}
+
+// TestDaemon_ReloadServers_KeepsServerWhoseStopTimedOut pins the one stop failure that must not be
+// retried, because the server process may outlive the stop and a retry would run a second instance.
+func TestDaemon_ReloadServers_KeepsServerWhoseStopTimedOut(t *testing.T) {
+	t.Parallel()
+
+	// The runtime is unsupported, so a retry would be visible as a failed start.
+	broken := runtime.Server{
+		ServerEntry: config.ServerEntry{
+			Name:    "broken",
+			Package: "unsupported::broken@1.0.0",
+			Tools:   []string{"tool"},
+		},
+	}
+	restarted := broken
+	restarted.Package = "unsupported::broken@2.0.0"
+
+	deps, err := NewDependencies(hclog.NewNullLogger(), "localhost:8087", []runtime.Server{broken})
+	require.NoError(t, err)
+	d, err := NewDaemon(deps)
+	require.NoError(t, err)
+	d.clientShutdownTimeout = 50 * time.Millisecond
+
+	// The close outlives the shutdown timeout, so the stop reports that the process may still run.
+	d.clientManager.Add("broken", newMockMCPClientWithBehavior(500*time.Millisecond, nil), []domain.ToolName{"tool"})
+	d.healthTracker.Add("broken")
+
+	err = d.ReloadServers(context.Background(), []runtime.Server{restarted})
+	require.ErrorContains(t, err, "restart-stop broken")
+	require.ErrorContains(t, err, "failed to stop within timeout")
+	require.Equal(t, []runtime.Server{restarted}, d.runtimeServers,
+		"a server whose process may still be running must stay recorded as current")
+
+	// Reloading the same configuration must not start a replacement beside that process.
+	require.NoError(t, d.ReloadServers(context.Background(), []runtime.Server{restarted}),
+		"a reload must not attempt to start a server whose previous process may still be running")
+}
+
+// TestDaemon_ReloadServers_RetriesServerWhoseCloseFinished pins the release of a finished close,
+// because a server left recorded as closing is held forever and never retried.
+func TestDaemon_ReloadServers_RetriesServerWhoseCloseFinished(t *testing.T) {
+	t.Parallel()
+
+	// The runtime is unsupported, so a retry is visible as a failed start.
+	broken := runtime.Server{
+		ServerEntry: config.ServerEntry{
+			Name:    "broken",
+			Package: "unsupported::broken@1.0.0",
+			Tools:   []string{"tool"},
+		},
+	}
+	restarted := broken
+	restarted.Package = "unsupported::broken@2.0.0"
+
+	deps, err := NewDependencies(hclog.NewNullLogger(), "localhost:8090", []runtime.Server{broken})
+	require.NoError(t, err)
+	d, err := NewDaemon(deps)
+	require.NoError(t, err)
+
+	// The close finishes well inside the shutdown timeout, so the process has exited.
+	d.clientManager.Add("broken", newMockMCPClientWithBehavior(0, nil), []domain.ToolName{"tool"})
+	d.healthTracker.Add("broken")
+	require.NoError(t, d.stopMCPServer("broken"))
+
+	// The stop already took the client, so this change finds none and the process has gone.
+	err = d.ReloadServers(context.Background(), []runtime.Server{restarted})
+	require.ErrorContains(t, err, "restart-stop broken")
+	require.Empty(t, d.runtimeServers,
+		"a server whose close finished must not stay recorded as current")
+
+	// The next reload must treat it as new and attempt a start.
+	err = d.ReloadServers(context.Background(), []runtime.Server{restarted})
+	require.ErrorContains(t, err, "add broken",
+		"a server whose close finished must be retried")
+}
