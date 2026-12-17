@@ -8,6 +8,12 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/files"
 )
 
+const (
+	// CacheDirName is the name of the directory, below the user-specific cache directory,
+	// that holds cached registry manifests.
+	CacheDirName = "registries"
+)
+
 // BuildOption defines a functional option for configuring registry builds.
 type BuildOption func(*BuildOptions) error
 
@@ -87,7 +93,7 @@ func DefaultCacheDir() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return filepath.Join(cacheDir, "registries"), nil
+	return filepath.Join(cacheDir, CacheDirName), nil
 }
 
 // DefaultCacheTTL returns the default cache time-to-live.

@@ -6,6 +6,7 @@ package main
 import (
 	"fmt"
 	"os"
+	"path"
 
 	"github.com/hashicorp/go-hclog"
 	"github.com/spf13/cobra"
@@ -13,11 +14,26 @@ import (
 
 	"github.com/mozilla-ai/mcpd/cmd"
 	internalcmd "github.com/mozilla-ai/mcpd/internal/cmd"
+	"github.com/mozilla-ai/mcpd/internal/files"
 	"github.com/mozilla-ai/mcpd/internal/flags"
+	"github.com/mozilla-ai/mcpd/internal/registry/options"
 )
 
-// docsPath is the path to the commands documentation, relative to the repository root.
-const docsPath = "./docs/commands/"
+const (
+	// docsPath is the path to the commands documentation, relative to the repository root.
+	docsPath = "./docs/commands/"
+
+	// homeDir stands in for the reader's home directory in a generated page.
+	homeDir = "~"
+
+	// xdgCacheDirName is the cache directory the XDG Base Directory Specification
+	// falls back to below the home directory.
+	xdgCacheDirName = ".cache"
+
+	// xdgConfigDirName is the configuration directory the XDG Base Directory
+	// Specification falls back to below the home directory.
+	xdgConfigDirName = ".config"
+)
 
 // generate writes a Markdown page for every command into docsPath, replacing whatever
 // is already there.
@@ -27,7 +43,8 @@ const docsPath = "./docs/commands/"
 func generate() error {
 	// A command description is built from flags.RuntimeFile when the command tree is
 	// constructed, so the portable value has to be in place before that happens.
-	if err := os.Setenv(flags.EnvRuntimeFile, "~/.config/mcpd/"+flags.DefaultRuntimeVarsFile); err != nil {
+	portableRuntimeFile := path.Join(homeDir, xdgConfigDirName, files.AppDirName(), flags.DefaultRuntimeVarsFile)
+	if err := os.Setenv(flags.EnvRuntimeFile, portableRuntimeFile); err != nil {
 		return fmt.Errorf("could not set the runtime file path: %w", err)
 	}
 
@@ -81,7 +98,7 @@ func main() {
 // description is built from the cache directory.
 func usePortableCachePath(command *cobra.Command) {
 	if flag := command.Flags().Lookup("cache-dir"); flag != nil {
-		flag.DefValue = "~/.cache/mcpd/registries"
+		flag.DefValue = path.Join(homeDir, xdgCacheDirName, files.AppDirName(), options.CacheDirName)
 	}
 	for _, child := range command.Commands() {
 		usePortableCachePath(child)
