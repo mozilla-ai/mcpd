@@ -4,6 +4,7 @@
 package main
 
 import (
+	"fmt"
 	"os"
 
 	"github.com/hashicorp/go-hclog"
@@ -15,6 +16,48 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/flags"
 )
 
+// docsPath is the path to the commands documentation, relative to the repository root.
+const docsPath = "./docs/commands/"
+
+// generate writes a Markdown page for every command into docsPath, replacing whatever
+// is already there.
+//
+// NOTE: It rewrites the environment that the flag defaults are read from, so it must
+// not run in a process that goes on to serve the CLI.
+func generate() error {
+	// A command description is built from flags.RuntimeFile when the command tree is
+	// constructed, so the portable value has to be in place before that happens.
+	if err := os.Setenv(flags.EnvRuntimeFile, "~/.config/mcpd/"+flags.DefaultRuntimeVarsFile); err != nil {
+		return fmt.Errorf("could not set the runtime file path: %w", err)
+	}
+
+	for _, name := range []string{flags.EnvVarConfigFile, flags.EnvVarLogLevel, flags.EnvVarLogPath} {
+		if err := os.Unsetenv(name); err != nil {
+			return fmt.Errorf("could not clear the local override in '%s': %w", name, err)
+		}
+	}
+
+	rootCmd, err := cmd.NewRootCmd(&cmd.RootCmd{BaseCmd: &internalcmd.BaseCmd{}})
+	if err != nil {
+		return fmt.Errorf("could not create the root command: %w", err)
+	}
+	usePortableCachePath(rootCmd)
+
+	if err := os.RemoveAll(docsPath); err != nil {
+		return fmt.Errorf("could not clear the docs directory '%s': %w", docsPath, err)
+	}
+
+	if err := os.MkdirAll(docsPath, 0o755); err != nil {
+		return fmt.Errorf("could not create the docs directory '%s': %w", docsPath, err)
+	}
+
+	if err := doc.GenMarkdownTree(rootCmd, docsPath); err != nil {
+		return fmt.Errorf("could not write the command pages: %w", err)
+	}
+
+	return nil
+}
+
 // main assumes it is run from the repository root.
 func main() {
 	logger := hclog.New(&hclog.LoggerOptions{
@@ -23,49 +66,19 @@ func main() {
 		Output: os.Stderr,
 	})
 
-	// docsPath is the path to the commands documentation, relative to the repository root.
-	docsPath := "./docs/commands/"
-
-	// Resolve paths against a portable default before constructing descriptions
-	// and inherited flags. This process only generates documentation.
-	if err := os.Setenv(flags.EnvRuntimeFile, "~/.config/mcpd/"+flags.DefaultRuntimeVarsFile); err != nil {
-		logger.Error("failed to configure runtime path for docs generation", "error", err)
-		return
-	}
-
-	for _, name := range []string{flags.EnvVarConfigFile, flags.EnvVarLogLevel, flags.EnvVarLogPath} {
-		if err := os.Unsetenv(name); err != nil {
-			logger.Error("failed to clear local override for docs generation", "variable", name, "error", err)
-			return
-		}
-	}
-
-	rootCmd, err := cmd.NewRootCmd(&cmd.RootCmd{BaseCmd: &internalcmd.BaseCmd{}})
-	if err != nil {
-		logger.Error("failed to create root command for docs generation", "error", err)
-		return
-	}
-
-	if err = os.RemoveAll(docsPath); err != nil {
-		logger.Error("failed to clear docs directory", "path", docsPath, "error", err)
-		return
-	}
-
-	if err = os.MkdirAll(docsPath, 0o755); err != nil {
-		logger.Error("failed to create docs directory", "path", docsPath, "error", err)
-		return
-	}
-
-	usePortableCachePath(rootCmd)
-	err = doc.GenMarkdownTree(rootCmd, docsPath)
-	if err != nil {
+	if err := generate(); err != nil {
 		logger.Error("failed to generate CLI docs", "error", err)
-		return
+		os.Exit(1)
 	}
 
 	logger.Info("CLI docs generated", "path", docsPath)
 }
 
+// usePortableCachePath replaces the resolved cache directory default with a portable
+// path, on the given command and on every command below it.
+//
+// NOTE: This runs after the command tree is built, which is sound only because no
+// description is built from the cache directory.
 func usePortableCachePath(command *cobra.Command) {
 	if flag := command.Flags().Lookup("cache-dir"); flag != nil {
 		flag.DefValue = "~/.cache/mcpd/registries"

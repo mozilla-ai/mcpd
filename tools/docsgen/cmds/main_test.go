@@ -123,7 +123,7 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 			configEnv := os.Getenv(flags.EnvVarConfigFile)
 			logLevelEnv := os.Getenv(flags.EnvVarLogLevel)
 			logEnv := os.Getenv(flags.EnvVarLogPath)
-			main()
+			require.NoError(t, generate())
 
 			pages, err := filepath.Glob("docs/commands/*.md")
 			require.NoError(t, err)
