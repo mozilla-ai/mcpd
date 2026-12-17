@@ -55,15 +55,11 @@ func TestDaemon_StartMCPServer_FailedInitializeStopsProcess(t *testing.T) {
 		buf := make([]byte, 1<<20)
 		n := goruntime.Stack(buf, true)
 		if n >= len(buf) {
-			// A truncated dump would look like the goroutine is gone. Fail on the test goroutine below.
+			// NOTE: A truncated dump would read as the goroutine being gone, so it must not pass.
 			return false
 		}
 		return !strings.Contains(string(buf[:n]), "(*Daemon).startMCPServer.func")
 	}, 5*time.Second, 50*time.Millisecond, "the stderr reader must finish once the stream ends")
-
-	buf := make([]byte, 1<<20)
-	n := goruntime.Stack(buf, true)
-	require.Less(t, n, len(buf))
 }
 
 func TestDaemon_StartMCPServer_HealthyServerSurvives(t *testing.T) {
