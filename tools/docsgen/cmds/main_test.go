@@ -35,39 +35,70 @@ func flagUsageLineForTest(t *testing.T, content string, flagName string) string 
 }
 
 func TestGeneratedDocsUsePortablePaths(t *testing.T) {
-	for _, source := range []string{
-		"home",
-		"xdg",
-		"runtime override",
-		"short runtime override",
-		"config override",
-		"log override",
-		"all overrides",
-	} {
-		t.Run(source, func(t *testing.T) {
-			t.Chdir(t.TempDir())
-			t.Setenv(files.EnvVarXDGConfigHome, "")
-			t.Setenv(files.EnvVarXDGCacheHome, "")
-			t.Setenv(flags.EnvRuntimeFile, "")
-			t.Setenv(flags.EnvVarConfigFile, "")
-			t.Setenv(flags.EnvVarLogPath, "")
-			if source == "xdg" {
+	tests := []struct {
+		name string
+
+		// setup applies the environment overrides for the case, over a cleared baseline.
+		setup func(t *testing.T)
+	}{
+		{
+			name: "home",
+		},
+		{
+			name: "xdg",
+			setup: func(t *testing.T) {
 				t.Setenv(files.EnvVarXDGConfigHome, filepath.Join(t.TempDir(), "custom-config"))
 				t.Setenv(files.EnvVarXDGCacheHome, filepath.Join(t.TempDir(), "custom-cache"))
-			}
-			if source == "runtime override" || source == "all overrides" {
+			},
+		},
+		{
+			name: "runtime override",
+			setup: func(t *testing.T) {
 				t.Setenv(flags.EnvRuntimeFile, filepath.Join(t.TempDir(), "custom-secrets.toml"))
-			}
-
-			if source == "short runtime override" {
+			},
+		},
+		{
+			name: "short runtime override",
+			setup: func(t *testing.T) {
 				t.Setenv(flags.EnvRuntimeFile, "a")
-			}
-
-			if source == "config override" || source == "all overrides" {
+			},
+		},
+		{
+			name: "config override",
+			setup: func(t *testing.T) {
 				t.Setenv(flags.EnvVarConfigFile, filepath.Join(t.TempDir(), "custom-config.toml"))
-			}
-			if source == "log override" || source == "all overrides" {
+			},
+		},
+		{
+			name: "log override",
+			setup: func(t *testing.T) {
 				t.Setenv(flags.EnvVarLogPath, filepath.Join(t.TempDir(), "custom.log"))
+			},
+		},
+		{
+			name: "all overrides",
+			setup: func(t *testing.T) {
+				t.Setenv(flags.EnvRuntimeFile, filepath.Join(t.TempDir(), "custom-secrets.toml"))
+				t.Setenv(flags.EnvVarConfigFile, filepath.Join(t.TempDir(), "custom-config.toml"))
+				t.Setenv(flags.EnvVarLogPath, filepath.Join(t.TempDir(), "custom.log"))
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Chdir(t.TempDir())
+			for _, name := range []string{
+				files.EnvVarXDGCacheHome,
+				files.EnvVarXDGConfigHome,
+				flags.EnvRuntimeFile,
+				flags.EnvVarConfigFile,
+				flags.EnvVarLogPath,
+			} {
+				t.Setenv(name, "")
+			}
+			if tc.setup != nil {
+				tc.setup(t)
 			}
 
 			root, err := cmd.NewRootCmd(&cmd.RootCmd{BaseCmd: &internalcmd.BaseCmd{}})
