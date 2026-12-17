@@ -1340,12 +1340,9 @@ func TestDaemon_DockerRuntimeSupport(t *testing.T) {
 			Package: "docker::test/mcp-server@latest",
 			Tools:   []string{"test-tool"},
 		},
-		ServerExecutionContext: configcontext.ServerExecutionContext{
-			Env: map[string]string{
-				"TEST_ENV": "test-value",
-			},
-			Args: []string{"--test-arg", "value"},
-		},
+		ServerExecutionContext: configcontext.ServerExecutionContext{}.
+			WithEnv(map[string]string{"TEST_ENV": "test-value"}).
+			WithArgs([]string{"--test-arg", "value"}),
 	}
 
 	// Verify the runtime is extracted correctly

@@ -443,10 +443,7 @@ func TestValidateRequiredEnvVars(t *testing.T) {
 					RequiredValueArgs: nil,
 					RequiredBoolArgs:  nil,
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Env:  tc.env,
-					Args: nil,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.WithEnv(tc.env),
 			}
 
 			err := s.validateRequiredEnvVars()
@@ -528,10 +525,7 @@ func TestValidateRequiredValueArgs(t *testing.T) {
 					RequiredValueArgs: tc.reqValArgs,
 					RequiredBoolArgs:  nil,
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Env:  nil,
-					Args: tc.args,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.WithArgs(tc.args),
 			}
 
 			err := s.validateRequiredValueArgs()
@@ -604,9 +598,7 @@ func TestValidateRequiredPositionalArgs(t *testing.T) {
 				ServerEntry: config.ServerEntry{
 					RequiredPositionalArgs: tc.reqPosArgs,
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Args: tc.args,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.WithArgs(tc.args),
 			}
 			err := s.validateRequiredPositionalArgs()
 			if tc.wantErr {
@@ -674,10 +666,7 @@ func TestValidateRequiredBoolArgs(t *testing.T) {
 					RequiredValueArgs: nil,
 					RequiredBoolArgs:  tc.reqBoolArgs,
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Env:  nil,
-					Args: tc.args,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.WithArgs(tc.args),
 			}
 
 			err := s.validateRequiredBoolArgs()
@@ -795,10 +784,9 @@ func TestValidate(t *testing.T) {
 					RequiredValueArgs:      tc.reqValArgs,
 					RequiredBoolArgs:       tc.reqBoolArgs,
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Env:  tc.env,
-					Args: tc.args,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.
+					WithEnv(tc.env).
+					WithArgs(tc.args),
 			}
 
 			err := s.Validate()
@@ -1002,9 +990,7 @@ func TestServer_exportRuntimeArgs(t *testing.T) {
 				ServerEntry: config.ServerEntry{
 					Name: "test-server",
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Args: tc.args,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.WithArgs(tc.args),
 			}
 
 			actualCalls := make(map[string]string)
@@ -1146,9 +1132,7 @@ func TestServer_exportArgs(t *testing.T) {
 					RequiredValueArgs:      tc.requiredValueArgs,
 					RequiredBoolArgs:       tc.requiredBoolArgs,
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Args: tc.runtimeArgs,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.WithArgs(tc.runtimeArgs),
 			}
 
 			actualContractCalls := make(map[string]string)
@@ -1247,9 +1231,7 @@ func TestServer_exportEnvVars(t *testing.T) {
 					Name:            tc.serverName,
 					RequiredEnvVars: tc.requiredEnvVars,
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Env: tc.runtimeEnv,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.WithEnv(tc.runtimeEnv),
 			}
 
 			result := server.exportEnvVars("mcpd")
@@ -1283,12 +1265,9 @@ func TestServers_Export(t *testing.T) {
 						RequiredValueArgs: []string{"--config"},
 						RequiredBoolArgs:  []string{"--verbose"},
 					},
-					ServerExecutionContext: context.ServerExecutionContext{
-						Env: map[string]string{
-							"DEBUG": "true",
-						},
-						Args: []string{"--host=localhost", "--flag"},
-					},
+					ServerExecutionContext: context.ServerExecutionContext{}.
+						WithEnv(map[string]string{"DEBUG": "true"}).
+						WithArgs([]string{"--host=localhost", "--flag"}),
 				},
 			},
 			expectedContract: map[string]string{
@@ -1306,20 +1285,16 @@ func TestServers_Export(t *testing.T) {
 						Name:              "server-a",
 						RequiredValueArgs: []string{"--token"},
 					},
-					ServerExecutionContext: context.ServerExecutionContext{
-						Args: []string{"--port=8080"},
-					},
+					ServerExecutionContext: context.ServerExecutionContext{}.
+						WithArgs([]string{"--port=8080"}),
 				},
 				{
 					ServerEntry: config.ServerEntry{
 						Name:            "server-b",
 						RequiredEnvVars: []string{"SECRET"},
 					},
-					ServerExecutionContext: context.ServerExecutionContext{
-						Env: map[string]string{
-							"DEBUG": "false",
-						},
-					},
+					ServerExecutionContext: context.ServerExecutionContext{}.
+						WithEnv(map[string]string{"DEBUG": "false"}),
 				},
 			},
 			expectedContract: map[string]string{
@@ -1472,11 +1447,9 @@ func TestServer_Equal(t *testing.T) {
 				RequiredValueArgs:      []string{"--arg1", "--arg2"},
 				RequiredBoolArgs:       []string{"--flag1", "--flag2"},
 			},
-			ServerExecutionContext: context.ServerExecutionContext{
-				Name: "test-server",
-				Args: []string{"--test=value"},
-				Env:  map[string]string{"TEST": "value"},
-			},
+			ServerExecutionContext: context.ServerExecutionContext{Name: "test-server"}.
+				WithArgs([]string{"--test=value"}).
+				WithEnv(map[string]string{"TEST": "value"}),
 		}
 	}
 
@@ -1523,7 +1496,7 @@ func TestServer_Equal(t *testing.T) {
 			server1: baseServer(),
 			server2: func() *Server {
 				srv := baseServer()
-				srv.Args = []string{"--test=different"}
+				srv.ServerExecutionContext = srv.WithArgs([]string{"--test=different"})
 				return srv
 			}(),
 			expected: false,
@@ -1533,20 +1506,23 @@ func TestServer_Equal(t *testing.T) {
 			server1: baseServer(),
 			server2: func() *Server {
 				srv := baseServer()
-				srv.Env = map[string]string{"TEST": "different"}
+				srv.ServerExecutionContext = srv.WithEnv(map[string]string{"TEST": "different"})
 				return srv
 			}(),
 			expected: false,
 		},
 		{
-			name:    "different execution context - name",
+			// The execution context name is the key that holds the entry rather than part of the stored
+			// form, and a stored key is matched without regard to case, so a different spelling of it
+			// selects the same entry and changes nothing about how the server runs.
+			name:    "execution context name spelled differently",
 			server1: baseServer(),
 			server2: func() *Server {
 				srv := baseServer()
-				srv.ServerExecutionContext.Name = "different-name"
+				srv.ServerExecutionContext.Name = "TEST-SERVER"
 				return srv
 			}(),
-			expected: false,
+			expected: true,
 		},
 	}
 
@@ -1574,11 +1550,9 @@ func TestServer_EqualExceptTools(t *testing.T) {
 				RequiredValueArgs:      []string{"--arg1", "--arg2"},
 				RequiredBoolArgs:       []string{"--flag1", "--flag2"},
 			},
-			ServerExecutionContext: context.ServerExecutionContext{
-				Name: "test-server",
-				Args: []string{"--test=value"},
-				Env:  map[string]string{"TEST": "value"},
-			},
+			ServerExecutionContext: context.ServerExecutionContext{Name: "test-server"}.
+				WithArgs([]string{"--test=value"}).
+				WithEnv(map[string]string{"TEST": "value"}),
 		}
 	}
 
@@ -1645,8 +1619,8 @@ func TestServer_EqualExceptTools(t *testing.T) {
 			server1: baseServer(),
 			server2: func() *Server {
 				srv := baseServer()
-				srv.Tools = []string{"tool1", "tool3"}  // Different tools
-				srv.Args = []string{"--test=different"} // Different args
+				srv.Tools = []string{"tool1", "tool3"}                                  // Different tools
+				srv.ServerExecutionContext = srv.WithArgs([]string{"--test=different"}) // Different args
 				return srv
 			}(),
 			expected: false, // Not only tools differ (args also differ)
@@ -1656,8 +1630,8 @@ func TestServer_EqualExceptTools(t *testing.T) {
 			server1: baseServer(),
 			server2: func() *Server {
 				srv := baseServer()
-				srv.Tools = []string{"tool1", "tool3"}           // Different tools
-				srv.Env = map[string]string{"TEST": "different"} // Different env
+				srv.Tools = []string{"tool1", "tool3"}                                           // Different tools
+				srv.ServerExecutionContext = srv.WithEnv(map[string]string{"TEST": "different"}) // Different env
 				return srv
 			}(),
 			expected: false, // Not only tools differ (env also differs)
@@ -1752,6 +1726,31 @@ func TestServer_SafeEnv_CrossServerFiltering(t *testing.T) {
 	}
 }
 
+func TestServer_SafeEnv_InheritedKeyFoldsToStoredKey(t *testing.T) {
+	t.Setenv("TOKEN", "${MCPD__OTHER_SERVER__SECRET}")
+
+	server := &Server{
+		ServerEntry: config.ServerEntry{
+			Name: "github",
+		},
+		ServerExecutionContext: context.ServerExecutionContext{}.
+			WithEnv(map[string]string{
+				"token": "safe",
+			}),
+	}
+
+	// Only the entries under test are collected, so a failure does not report the whole environment.
+	var got []string
+
+	for _, kv := range server.SafeEnv() {
+		if key, _, found := strings.Cut(kv, "="); found && strings.EqualFold(key, "TOKEN") {
+			got = append(got, kv)
+		}
+	}
+
+	require.Equal(t, []string{"token=safe"}, got)
+}
+
 // TestServer_SafeEnvIsolated tests that SafeEnvIsolated returns only server-specific
 // environment variables without inheriting from os.Environ().
 func TestServer_SafeEnvIsolated(t *testing.T) {
@@ -1768,18 +1767,12 @@ func TestServer_SafeEnvIsolated(t *testing.T) {
 		ServerEntry: config.ServerEntry{
 			Name: "test-server",
 		},
-		ServerExecutionContext: context.ServerExecutionContext{
-			Env: map[string]string{
-				"API_KEY": "server-specific-key",
-				"API_URL": "https://server.example.com",
-				"CUSTOM":  "custom-value",
-			},
-			RawEnv: map[string]string{
+		ServerExecutionContext: context.ServerExecutionContext{}.
+			WithEnv(map[string]string{
 				"API_KEY": "${MCPD__TEST_SERVER__API_KEY}",
 				"API_URL": "${MCPD__TEST_SERVER__API_URL}",
 				"CUSTOM":  "custom-value",
-			},
-		},
+			}),
 	}
 
 	t.Run("SafeEnv includes OS environment", func(t *testing.T) {
@@ -1798,7 +1791,7 @@ func TestServer_SafeEnvIsolated(t *testing.T) {
 
 		// Should also have server-specific variables
 		require.Contains(t, envMap, "API_KEY", "SafeEnv should include server's API_KEY")
-		require.Equal(t, "server-specific-key", envMap["API_KEY"], "Server env should override OS env")
+		require.Equal(t, "test-api-key", envMap["API_KEY"], "Server env should override OS env")
 		require.Contains(t, envMap, "API_URL", "SafeEnv should include server's API_URL")
 		require.Contains(t, envMap, "CUSTOM", "SafeEnv should include server's CUSTOM")
 	})
@@ -1819,7 +1812,7 @@ func TestServer_SafeEnvIsolated(t *testing.T) {
 
 		// Should still have server-specific variables
 		require.Contains(t, envMap, "API_KEY", "SafeEnvIsolated should include server's API_KEY")
-		require.Equal(t, "server-specific-key", envMap["API_KEY"])
+		require.Equal(t, "test-api-key", envMap["API_KEY"])
 		require.Contains(t, envMap, "API_URL", "SafeEnvIsolated should include server's API_URL")
 		require.Contains(t, envMap, "CUSTOM", "SafeEnvIsolated should include server's CUSTOM")
 		require.Equal(t, "custom-value", envMap["CUSTOM"])
@@ -1834,16 +1827,11 @@ func TestServer_SafeEnvIsolated(t *testing.T) {
 			ServerEntry: config.ServerEntry{
 				Name: "test-server",
 			},
-			ServerExecutionContext: context.ServerExecutionContext{
-				Env: map[string]string{
-					"MY_VAR":    "my-value",
-					"OTHER_VAR": "other-server-ref", // This would be expanded, but we check RawEnv
-				},
-				RawEnv: map[string]string{
+			ServerExecutionContext: context.ServerExecutionContext{}.
+				WithEnv(map[string]string{
 					"MY_VAR":    "my-value",
 					"OTHER_VAR": "${MCPD__OTHER_SERVER__SECRET}", // Cross-server reference
-				},
-			},
+				}),
 		}
 
 		envs := serverWithCrossRef.SafeEnvIsolated()
@@ -1861,6 +1849,87 @@ func TestServer_SafeEnvIsolated(t *testing.T) {
 		// Should NOT have the cross-server reference
 		require.NotContains(t, envMap, "OTHER_VAR", "Should filter out cross-server reference")
 	})
+}
+
+// TestServer_SafeEnvIsolated_StoredKeyCase covers a stored environment key that is not upper case.
+// A reference is visible in the stored value only, so the stored value has to be found whatever case
+// the operator wrote the key in.
+func TestServer_SafeEnvIsolated_StoredKeyCase(t *testing.T) {
+	t.Setenv("MCPD__OTHER_SERVER__SECRET", "other-servers-secret")
+
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{
+			name: "upper case stored key",
+			key:  "TOKEN",
+		},
+		{
+			name: "lower case stored key",
+			key:  "token",
+		},
+		{
+			name: "mixed case stored key",
+			key:  "Token",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			server := &Server{
+				ServerEntry: config.ServerEntry{
+					Name: "github",
+				},
+				ServerExecutionContext: context.ServerExecutionContext{}.
+					WithEnv(map[string]string{
+						tc.key: "${MCPD__OTHER_SERVER__SECRET}",
+					}),
+			}
+
+			require.Empty(t, server.SafeEnvIsolated())
+		})
+	}
+}
+
+func TestServer_SafeEnv_LowerCaseReservedPrefix(t *testing.T) {
+	tests := []struct {
+		name string
+		key  string
+	}{
+		{
+			name: "another server's prefix",
+			key:  "mcpd__other_server__secret",
+		},
+		{
+			name: "mcpd's own prefix",
+			key:  "mcpd_api_key",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(tc.key, "a-secret")
+
+			server := &Server{
+				ServerEntry: config.ServerEntry{
+					Name: "github",
+				},
+			}
+
+			// Only the entry under test is collected, so a failure does not report the whole
+			// environment.
+			var got []string
+
+			for _, kv := range server.SafeEnv() {
+				if key, _, found := strings.Cut(kv, "="); found && strings.EqualFold(key, tc.key) {
+					got = append(got, kv)
+				}
+			}
+
+			require.Empty(t, got)
+		})
+	}
 }
 
 // TestServer_SafeArgs_CrossServerFiltering tests that arguments containing cross-server
@@ -2289,9 +2358,7 @@ func TestServer_Volumes(t *testing.T) {
 					Name:    "filesystem",
 					Volumes: tc.serverVolumes,
 				},
-				ServerExecutionContext: context.ServerExecutionContext{
-					Volumes: tc.contextVolumes,
-				},
+				ServerExecutionContext: context.ServerExecutionContext{}.WithVolumes(tc.contextVolumes),
 			}
 
 			// Populate volumes field.
@@ -2346,4 +2413,61 @@ package = "uvx::other@1.0.0"
 	_, err = AggregateConfigs(cfg, execCtx)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "duplicate server name")
+}
+
+// TestAggregateConfigs_RefusesNamesSharingOneEnvPrefix covers a pair of names that the key rule
+// accepts. A hyphen and an underscore both become an underscore in the environment variable prefix,
+// so each server would resolve the other's values under that prefix.
+func TestAggregateConfigs_RefusesNamesSharingOneEnvPrefix(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, ".mcpd.toml")
+
+	content := `[[servers]]
+name = "my-server"
+package = "uvx::example@1.0.0"
+
+[[servers]]
+name = "my_server"
+package = "uvx::other@1.0.0"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+
+	cfg, err := (&config.DefaultLoader{}).Load(configPath)
+	require.NoError(t, err)
+
+	execCtx := context.NewExecutionContextConfig(filepath.Join(dir, "secrets.toml"))
+
+	_, err = AggregateConfigs(cfg, execCtx)
+	require.Error(t, err)
+	require.Contains(t, err.Error(), "environment variable prefix")
+}
+
+// TestAggregateConfigs_AcceptsDistinctEnvPrefixes confirms the prefix rule does not reach a pair of
+// names that resolve different prefixes.
+func TestAggregateConfigs_AcceptsDistinctEnvPrefixes(t *testing.T) {
+	t.Parallel()
+
+	dir := t.TempDir()
+	configPath := filepath.Join(dir, ".mcpd.toml")
+
+	content := `[[servers]]
+name = "my-server"
+package = "uvx::example@1.0.0"
+
+[[servers]]
+name = "my-other-server"
+package = "uvx::other@1.0.0"
+`
+	require.NoError(t, os.WriteFile(configPath, []byte(content), 0o600))
+
+	cfg, err := (&config.DefaultLoader{}).Load(configPath)
+	require.NoError(t, err)
+
+	execCtx := context.NewExecutionContextConfig(filepath.Join(dir, "secrets.toml"))
+
+	servers, err := AggregateConfigs(cfg, execCtx)
+	require.NoError(t, err)
+	require.Len(t, servers, 2)
 }

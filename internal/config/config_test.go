@@ -10,17 +10,25 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+// newTempConfigFile creates an empty config file in a directory removed when the test ends,
+// and returns its path.
+func newTempConfigFile(t *testing.T) string {
+	t.Helper()
+
+	path := filepath.Join(t.TempDir(), ".mcpd.toml")
+	require.NoError(t, os.WriteFile(path, nil, 0o600))
+
+	return path
+}
+
 func TestInit_CreatesNewConfigFile(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
-	tempFilePath := tempFile.Name()
-	require.NoError(t, tempFile.Close())
-	require.NoError(t, os.Remove(tempFilePath)) // Ensure file doesn't exist
+	// Init creates the file, so the path must not already name one.
+	tempFilePath := filepath.Join(t.TempDir(), ".mcpd.toml")
 
 	loader := &DefaultLoader{}
-	err = loader.Init(tempFilePath)
+	err := loader.Init(tempFilePath)
 	require.NoError(t, err)
 
 	_, err = os.Stat(tempFilePath)
@@ -34,11 +42,10 @@ func TestInit_CreatesNewConfigFile(t *testing.T) {
 func TestInit_ErrorsIfFileExists(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	loader := &DefaultLoader{}
-	err = loader.Init(tempFile.Name())
+	err := loader.Init(tempFile)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "already exists")
 }
@@ -55,17 +62,16 @@ func TestLoad_FileDoesNotExist(t *testing.T) {
 func TestLoad_ValidConfig(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	content := `[[servers]]
 name = "test"
 package = "x::test@latest"
 `
-	require.NoError(t, os.WriteFile(tempFile.Name(), []byte(content), 0o644))
+	require.NoError(t, os.WriteFile(tempFile, []byte(content), 0o644))
 
 	loader := &DefaultLoader{}
-	cfg, err := loader.Load(tempFile.Name())
+	cfg, err := loader.Load(tempFile)
 	require.NoError(t, err)
 	require.Len(t, cfg.ListServers(), 1)
 
@@ -75,12 +81,10 @@ package = "x::test@latest"
 }
 
 func TestAddServer_AppendsServerAndPersists(t *testing.T) {
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
-	require.NoError(t, tempFile.Close())
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	entry := ServerEntry{
@@ -89,11 +93,11 @@ func TestAddServer_AppendsServerAndPersists(t *testing.T) {
 		Tools:   []string{"tool1"},
 	}
 
-	err = cfg.AddServer(entry)
+	err := cfg.AddServer(entry)
 	require.NoError(t, err)
 
 	var loaded Config
-	_, err = toml.DecodeFile(tempFile.Name(), &loaded)
+	_, err = toml.DecodeFile(tempFile, &loaded)
 	require.NoError(t, err)
 
 	require.Len(t, loaded.Servers, 1)
@@ -101,12 +105,10 @@ func TestAddServer_AppendsServerAndPersists(t *testing.T) {
 }
 
 func TestRemoveServer_RemovesCorrectEntry(t *testing.T) {
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
-	require.NoError(t, tempFile.Close())
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 		Servers: []ServerEntry{
 			{Name: "foo", Package: "x::foo@latest"},
 			{Name: "bar", Package: "x::bar@latest"},
@@ -115,11 +117,11 @@ func TestRemoveServer_RemovesCorrectEntry(t *testing.T) {
 
 	require.NoError(t, cfg.saveConfig())
 
-	err = cfg.RemoveServer("foo")
+	err := cfg.RemoveServer("foo")
 	require.NoError(t, err)
 
 	var loaded Config
-	_, err = toml.DecodeFile(tempFile.Name(), &loaded)
+	_, err = toml.DecodeFile(tempFile, &loaded)
 	require.NoError(t, err)
 
 	require.Len(t, loaded.Servers, 1)
@@ -449,12 +451,11 @@ func TestServerEntry_PackageName(t *testing.T) {
 func TestUpsertPlugin_CreatesAndPersists(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers:        []ServerEntry{{Name: "test", Package: "x::test@latest"}},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	entry := PluginEntry{
@@ -470,7 +471,7 @@ func TestUpsertPlugin_CreatesAndPersists(t *testing.T) {
 
 	// Verify saved to disk.
 	var loaded Config
-	_, err = toml.DecodeFile(tempFile.Name(), &loaded)
+	_, err = toml.DecodeFile(tempFile, &loaded)
 	require.NoError(t, err)
 
 	require.NotNil(t, loaded.Plugins)
@@ -484,8 +485,7 @@ func TestUpsertPlugin_CreatesAndPersists(t *testing.T) {
 func TestUpsertPlugin_UpdatesExisting(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -494,7 +494,7 @@ func TestUpsertPlugin_UpdatesExisting(t *testing.T) {
 				{Name: "jwt-auth", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	// Save initial state.
@@ -512,7 +512,7 @@ func TestUpsertPlugin_UpdatesExisting(t *testing.T) {
 
 	// Verify saved to disk.
 	var loaded Config
-	_, err = toml.DecodeFile(tempFile.Name(), &loaded)
+	_, err = toml.DecodeFile(tempFile, &loaded)
 	require.NoError(t, err)
 
 	require.Len(t, loaded.Plugins.Authentication, 1)
@@ -522,8 +522,7 @@ func TestUpsertPlugin_UpdatesExisting(t *testing.T) {
 func TestDeletePlugin_RemovesAndPersists(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -533,7 +532,7 @@ func TestDeletePlugin_RemovesAndPersists(t *testing.T) {
 				{Name: "oauth2", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -544,7 +543,7 @@ func TestDeletePlugin_RemovesAndPersists(t *testing.T) {
 
 	// Verify saved to disk.
 	var loaded Config
-	_, err = toml.DecodeFile(tempFile.Name(), &loaded)
+	_, err = toml.DecodeFile(tempFile, &loaded)
 	require.NoError(t, err)
 
 	require.Len(t, loaded.Plugins.Authentication, 1)
@@ -554,8 +553,7 @@ func TestDeletePlugin_RemovesAndPersists(t *testing.T) {
 func TestLoad_ValidConfigWithPlugins(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	content := `[[servers]]
 name = "test"
@@ -571,10 +569,10 @@ flows = ["request", "response"]
 name = "metrics"
 flows = ["request"]
 `
-	require.NoError(t, os.WriteFile(tempFile.Name(), []byte(content), 0o644))
+	require.NoError(t, os.WriteFile(tempFile, []byte(content), 0o644))
 
 	loader := &DefaultLoader{}
-	cfg, err := loader.Load(tempFile.Name())
+	cfg, err := loader.Load(tempFile)
 	require.NoError(t, err)
 
 	// Verify server loaded.
@@ -601,8 +599,7 @@ flows = ["request"]
 func TestLoad_InvalidPluginConfigFails(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	content := `[[servers]]
 name = "test"
@@ -612,10 +609,10 @@ package = "x::test@latest"
 name = ""
 flows = ["request"]
 `
-	require.NoError(t, os.WriteFile(tempFile.Name(), []byte(content), 0o644))
+	require.NoError(t, os.WriteFile(tempFile, []byte(content), 0o644))
 
 	loader := &DefaultLoader{}
-	_, err = loader.Load(tempFile.Name())
+	_, err := loader.Load(tempFile)
 	require.Error(t, err)
 	require.Contains(t, err.Error(), "plugin configuration error")
 }
@@ -802,8 +799,7 @@ func TestLoadSaveRoundTrip_Plugins(t *testing.T) {
 func TestMovePlugin_ToCategory(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -812,7 +808,7 @@ func TestMovePlugin_ToCategory(t *testing.T) {
 				{Name: "jwt-auth", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -823,7 +819,7 @@ func TestMovePlugin_ToCategory(t *testing.T) {
 
 	// Verify persisted.
 	var loaded Config
-	_, err = toml.DecodeFile(tempFile.Name(), &loaded)
+	_, err = toml.DecodeFile(tempFile, &loaded)
 	require.NoError(t, err)
 
 	require.Empty(t, loaded.Plugins.Authentication)
@@ -834,8 +830,7 @@ func TestMovePlugin_ToCategory(t *testing.T) {
 func TestMovePlugin_ToPosition(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -846,7 +841,7 @@ func TestMovePlugin_ToPosition(t *testing.T) {
 				{Name: "c", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -864,8 +859,7 @@ func TestMovePlugin_ToPosition(t *testing.T) {
 func TestMovePlugin_Before(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -875,7 +869,7 @@ func TestMovePlugin_Before(t *testing.T) {
 				{Name: "b", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -892,8 +886,7 @@ func TestMovePlugin_Before(t *testing.T) {
 func TestMovePlugin_After(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -904,7 +897,7 @@ func TestMovePlugin_After(t *testing.T) {
 				{Name: "c", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -922,8 +915,7 @@ func TestMovePlugin_After(t *testing.T) {
 func TestMovePlugin_ToCategoryAndPosition(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -936,7 +928,7 @@ func TestMovePlugin_ToCategoryAndPosition(t *testing.T) {
 				{Name: "audit-b", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -963,8 +955,7 @@ func TestMovePlugin_ToCategoryAndPosition(t *testing.T) {
 func TestMovePlugin_ToCategoryWithNoopPosition_Persists(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -973,7 +964,7 @@ func TestMovePlugin_ToCategoryWithNoopPosition_Persists(t *testing.T) {
 				{Name: "jwt-auth", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -991,7 +982,7 @@ func TestMovePlugin_ToCategoryWithNoopPosition_Persists(t *testing.T) {
 
 	// Verify persisted to disk, not just in memory.
 	var loaded Config
-	_, err = toml.DecodeFile(tempFile.Name(), &loaded)
+	_, err = toml.DecodeFile(tempFile, &loaded)
 	require.NoError(t, err)
 
 	require.Empty(t, loaded.Plugins.Authentication)
@@ -1002,8 +993,7 @@ func TestMovePlugin_ToCategoryWithNoopPosition_Persists(t *testing.T) {
 func TestMovePlugin_ToCategoryWithInvalidPosition_NotPersisted(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -1012,7 +1002,7 @@ func TestMovePlugin_ToCategoryWithInvalidPosition_NotPersisted(t *testing.T) {
 				{Name: "jwt-auth", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -1036,7 +1026,7 @@ func TestMovePlugin_ToCategoryWithInvalidPosition_NotPersisted(t *testing.T) {
 
 	// Nothing was persisted: the plugin remains in its original category on disk.
 	var loaded Config
-	_, err = toml.DecodeFile(tempFile.Name(), &loaded)
+	_, err = toml.DecodeFile(tempFile, &loaded)
 	require.NoError(t, err)
 
 	require.Len(t, loaded.Plugins.Authentication, 1)
@@ -1076,8 +1066,7 @@ func TestMovePlugin_PluginNotFound(t *testing.T) {
 func TestMovePlugin_NoopWhenAlreadyInPosition(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -1087,7 +1076,7 @@ func TestMovePlugin_NoopWhenAlreadyInPosition(t *testing.T) {
 				{Name: "b", Flows: []Flow{FlowRequest}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())
@@ -1100,8 +1089,7 @@ func TestMovePlugin_NoopWhenAlreadyInPosition(t *testing.T) {
 func TestMovePlugin_ForceOverwriteExisting(t *testing.T) {
 	t.Parallel()
 
-	tempFile, err := os.CreateTemp(t.TempDir(), ".mcpd.toml")
-	require.NoError(t, err)
+	tempFile := newTempConfigFile(t)
 
 	cfg := &Config{
 		Servers: []ServerEntry{{Name: "test", Package: "x::test@latest"}},
@@ -1113,7 +1101,7 @@ func TestMovePlugin_ForceOverwriteExisting(t *testing.T) {
 				{Name: "shared", Flows: []Flow{FlowResponse}},
 			},
 		},
-		configFilePath: tempFile.Name(),
+		configFilePath: tempFile,
 	}
 
 	require.NoError(t, cfg.saveConfig())

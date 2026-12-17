@@ -2,7 +2,8 @@ package env
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -36,7 +37,9 @@ func NewListCmd(baseCmd *cmd.BaseCmd, opt ...options.CmdOption) (*cobra.Command,
 		Use:   "list <server-name>",
 		Short: "Lists configured environment variables for a specific MCP server",
 		Long: "Lists configured environment variables for a specific MCP server, using the " +
-			"runtime context configuration file (e.g. `~/.config/mcpd/secrets.dev.toml`)",
+			"runtime context configuration file (e.g. `~/.config/mcpd/secrets.dev.toml`). " +
+			"Values are shown as the file holds them, so a `${VAR}` reference is shown as " +
+			"written rather than resolved.",
 		RunE: c.run,
 		Args: cobra.MinimumNArgs(1), // server-name
 	}
@@ -67,7 +70,7 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("failed to write output: %w", err)
 	}
 
-	if len(server.Env) == 0 {
+	if len(server.RawEnv) == 0 {
 		if _, err := fmt.Fprintln(out, "  (No environment variables set)"); err != nil {
 			return fmt.Errorf("failed to write output: %w", err)
 		}
@@ -75,14 +78,8 @@ func (c *ListCmd) run(cmd *cobra.Command, args []string) error {
 		return nil
 	}
 
-	keys := make([]string, 0, len(server.Env))
-	for k := range server.Env {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-
-	for _, k := range keys {
-		if _, err := fmt.Fprintf(out, "  %s = %s\n", k, server.Env[k]); err != nil {
+	for _, k := range slices.Sorted(maps.Keys(server.RawEnv)) {
+		if _, err := fmt.Fprintf(out, "  %s = %s\n", k, server.RawEnv[k]); err != nil {
 			return fmt.Errorf("failed to write output: %w", err)
 		}
 	}

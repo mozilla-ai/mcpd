@@ -45,10 +45,6 @@ func TestRemoveCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
 					Name: "filesystem",
-					Volumes: context.VolumeExecutionContext{
-						"workspace": "/Users/foo/repos",
-						"gdrive":    "/mcp/gdrive",
-					},
 					RawVolumes: context.VolumeExecutionContext{
 						"workspace": "/Users/foo/repos",
 						"gdrive":    "/mcp/gdrive",
@@ -65,11 +61,6 @@ func TestRemoveCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
 					Name: "filesystem",
-					Volumes: context.VolumeExecutionContext{
-						"workspace": "/Users/foo/repos",
-						"gdrive":    "/mcp/gdrive",
-						"data":      "vol",
-					},
 					RawVolumes: context.VolumeExecutionContext{
 						"workspace": "/Users/foo/repos",
 						"gdrive":    "/mcp/gdrive",
@@ -87,7 +78,6 @@ func TestRemoveCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
 					Name:       "filesystem",
-					Volumes:    context.VolumeExecutionContext{"workspace": "/Users/foo/repos"},
 					RawVolumes: context.VolumeExecutionContext{"workspace": "/Users/foo/repos"},
 				},
 			},
@@ -101,7 +91,6 @@ func TestRemoveCmd_run(t *testing.T) {
 			existingServers: map[string]context.ServerExecutionContext{
 				"filesystem": {
 					Name:       "filesystem",
-					Volumes:    context.VolumeExecutionContext{"workspace": "/Users/foo/repos"},
 					RawVolumes: context.VolumeExecutionContext{"workspace": "/Users/foo/repos"},
 				},
 			},
@@ -153,7 +142,7 @@ func TestRemoveCmd_run(t *testing.T) {
 
 			// Verify the volumes were updated correctly.
 			if tc.expectedVolumes != nil {
-				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.Volumes)
+				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.Volumes())
 				require.Equal(t, tc.expectedVolumes, modifier.lastUpsert.RawVolumes)
 			}
 		})
@@ -243,7 +232,6 @@ func TestRemoveCmd_UpsertError(t *testing.T) {
 		servers: map[string]context.ServerExecutionContext{
 			"server": {
 				Name:       "server",
-				Volumes:    context.VolumeExecutionContext{"workspace": "/path"},
 				RawVolumes: context.VolumeExecutionContext{"workspace": "/path"},
 			},
 		},

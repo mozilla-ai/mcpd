@@ -15,6 +15,13 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/config"
 )
 
+// headerCarrier is a plugin message carrying a header set, which the contract holds in a single-value
+// field and a multi-value field together.
+type headerCarrier interface {
+	GetHeaders() map[string]string
+	GetHeaderValues() map[string]*pluginv1.HeaderValues
+}
+
 // GRPCAdapter adapts a gRPC plugin client to the Plugin interface.
 type GRPCAdapter struct {
 	client  pluginv1.PluginClient
@@ -91,10 +98,11 @@ func (a *GRPCAdapter) HandleRequest(ctx context.Context, req *HTTPRequest) (*HTT
 	defer cancel()
 
 	grpcReq := &pluginv1.HTTPRequest{
-		Method:  req.Method,
-		Path:    req.Path,
-		Headers: flattenHeaders(req.Headers),
-		Body:    req.Body,
+		Method:       req.Method,
+		Path:         req.Path,
+		Headers:      flattenHeaders(req.Headers),
+		HeaderValues: headerValues(req.Headers),
+		Body:         req.Body,
 	}
 
 	grpcResp, err := a.client.HandleRequest(ctx, grpcReq)
@@ -105,16 +113,22 @@ func (a *GRPCAdapter) HandleRequest(ctx context.Context, req *HTTPRequest) (*HTT
 	resp := &HTTPResponse{
 		Continue:   grpcResp.Continue,
 		StatusCode: grpcResp.StatusCode,
-		Headers:    expandHeaders(grpcResp.Headers),
+		Headers:    expandHeaders(grpcResp),
 		Body:       grpcResp.Body,
 	}
 
-	if grpcResp.ModifiedRequest != nil {
+	if c := grpcResp.GetRequestChange(); c != nil {
+		resp.Change = requestChange(c)
+
+		return resp, nil
+	}
+
+	if mod := modifiedRequest(grpcResp); mod != nil {
 		resp.ModifiedRequest = &HTTPRequest{
-			Method:  grpcResp.ModifiedRequest.Method,
-			Path:    grpcResp.ModifiedRequest.Path,
-			Headers: changedHeaders(grpcReq.Headers, grpcResp.ModifiedRequest.Headers),
-			Body:    grpcResp.ModifiedRequest.Body,
+			Method:  mod.Method,
+			Path:    mod.Path,
+			Headers: changedHeaders(expandHeaders(grpcReq), mod),
+			Body:    mod.Body,
 		}
 	}
 
@@ -127,10 +141,11 @@ func (a *GRPCAdapter) HandleResponse(ctx context.Context, resp *HTTPResponse) (*
 	defer cancel()
 
 	grpcResp := &pluginv1.HTTPResponse{
-		Continue:   resp.Continue,
-		StatusCode: resp.StatusCode,
-		Headers:    flattenHeaders(resp.Headers),
-		Body:       resp.Body,
+		Continue:     resp.Continue,
+		StatusCode:   resp.StatusCode,
+		Headers:      flattenHeaders(resp.Headers),
+		HeaderValues: headerValues(resp.Headers),
+		Body:         resp.Body,
 	}
 
 	grpcResult, err := a.client.HandleResponse(ctx, grpcResp)
@@ -142,9 +157,9 @@ func (a *GRPCAdapter) HandleResponse(ctx context.Context, resp *HTTPResponse) (*
 	// is not a change. A plugin that stops the pipeline authored this response itself.
 	var headers http.Header
 	if grpcResult.Continue {
-		headers = changedHeaders(grpcResp.Headers, grpcResult.Headers)
+		headers = changedHeaders(expandHeaders(grpcResp), grpcResult)
 	} else {
-		headers = expandHeaders(grpcResult.Headers)
+		headers = expandHeaders(grpcResult)
 	}
 
 	result := &HTTPResponse{
@@ -154,12 +169,18 @@ func (a *GRPCAdapter) HandleResponse(ctx context.Context, resp *HTTPResponse) (*
 		Body:       grpcResult.Body,
 	}
 
-	if grpcResult.ModifiedRequest != nil {
+	if c := grpcResult.GetResponseChange(); c != nil {
+		result.Change = responseChange(c)
+
+		return result, nil
+	}
+
+	if mod := modifiedRequest(grpcResult); mod != nil {
 		result.ModifiedRequest = &HTTPRequest{
-			Method:  grpcResult.ModifiedRequest.Method,
-			Path:    grpcResult.ModifiedRequest.Path,
-			Headers: expandHeaders(grpcResult.ModifiedRequest.Headers),
-			Body:    grpcResult.ModifiedRequest.Body,
+			Method:  mod.Method,
+			Path:    mod.Path,
+			Headers: expandHeaders(mod),
+			Body:    mod.Body,
 		}
 	}
 
@@ -180,7 +201,8 @@ func (a *GRPCAdapter) Stop(ctx context.Context) error {
 // value it returns against the value under the same key.
 // Names are read in sorted order, so two spellings of one name resolve to the same value on every call.
 //
-// NOTE: A name's remaining values are dropped, so a plugin cannot see them.
+// NOTE: This field carries one value per name. A plugin reads a name's remaining values from the
+// field headerValues builds.
 func flattenHeaders(h http.Header) map[string]string {
 	if len(h) == 0 {
 		return nil
@@ -196,31 +218,89 @@ func flattenHeaders(h http.Header) map[string]string {
 	return out
 }
 
-// expandHeaders returns the plugin wire format as an http.Header holding canonical names.
-// Names are read in sorted order, so two spellings of one name resolve to the same value on every call.
-func expandHeaders(m map[string]string) http.Header {
-	if len(m) == 0 {
+// headerValues projects h onto the plugin wire format's multi-value field, which carries every value a
+// name holds, in the order h holds them.
+// Names are canonicalized and read in sorted order, so two spellings of one name resolve to the same
+// values on every call.
+func headerValues(h http.Header) map[string]*pluginv1.HeaderValues {
+	if len(h) == 0 {
 		return nil
 	}
 
-	out := make(http.Header, len(m))
-	for _, name := range slices.Sorted(maps.Keys(m)) {
-		out.Set(name, m[name])
+	out := make(map[string]*pluginv1.HeaderValues, len(h))
+	for _, name := range slices.Sorted(maps.Keys(h)) {
+		if values := h[name]; len(values) > 0 {
+			out[http.CanonicalHeaderKey(name)] = &pluginv1.HeaderValues{Values: slices.Clone(values)}
+		}
 	}
 
 	return out
 }
 
-// changedHeaders returns the entries in out whose value differs from the one sent in, as an http.Header
-// holding canonical names. It returns nil when the plugin asked for no header change.
+// expandHeaders returns the header set a plugin message carries as an http.Header holding canonical
+// names. A name the multi-value field holds replaces the same name in the single-value field, because
+// that field holds every value the name has.
+// Names are read in sorted order, so two spellings of one name resolve to the same value on every call.
+func expandHeaders(m headerCarrier) http.Header {
+	single := m.GetHeaders()
+	listed := expandValues(m.GetHeaderValues())
+
+	if len(single) == 0 && len(listed) == 0 {
+		return nil
+	}
+
+	out := make(http.Header, len(single)+len(listed))
+	for _, name := range slices.Sorted(maps.Keys(single)) {
+		out.Set(name, single[name])
+	}
+
+	maps.Copy(out, listed)
+
+	return out
+}
+
+// expandValues returns the multi-value field of a header set as an http.Header holding canonical names.
+// An entry holding no values means the same as no entry.
+// Names are read in sorted order, so two spellings of one name resolve to the same values on every call.
+func expandValues(values map[string]*pluginv1.HeaderValues) http.Header {
+	if len(values) == 0 {
+		return nil
+	}
+
+	out := make(http.Header, len(values))
+	for _, name := range slices.Sorted(maps.Keys(values)) {
+		if v := values[name].GetValues(); len(v) > 0 {
+			out[http.CanonicalHeaderKey(name)] = slices.Clone(v)
+		}
+	}
+
+	return out
+}
+
+// changedHeaders returns the entries a plugin returned whose values differ from the ones sent in, as an
+// http.Header holding canonical names. It returns nil when the plugin asked for no header change.
 //
-// NOTE: An entry matching what was sent is dropped. The wire format carries one value per name, so a
-// plugin echoing that value has not asked mcpd to discard the values the plugin never saw.
-func changedHeaders(sent map[string]string, out map[string]string) http.Header {
+// NOTE: An entry matching what was sent is dropped, because a plugin that echoes the values it was
+// given has not asked for a change. A name the reply gives only as a single value is matched against
+// the first value sent, because a reply of that form can read no other, so a plugin that wants a
+// repeated header to hold one value must give that name as a list of one. This reads a whole request a
+// plugin returned, where a change is inferred. A plugin that states its change declares it instead,
+// and nothing here applies to that.
+func changedHeaders(sent http.Header, m headerCarrier) http.Header {
+	out := expandHeaders(m)
+	listed := expandValues(m.GetHeaderValues())
+
 	var changed http.Header
 
 	for _, name := range slices.Sorted(maps.Keys(out)) {
-		if value, ok := sent[http.CanonicalHeaderKey(name)]; ok && value == out[name] {
+		canonical := http.CanonicalHeaderKey(name)
+
+		held := sent[canonical]
+		if _, isList := listed[canonical]; !isList && len(held) > 1 {
+			held = held[:1]
+		}
+
+		if slices.Equal(held, out[name]) {
 			continue
 		}
 
@@ -228,8 +308,38 @@ func changedHeaders(sent map[string]string, out map[string]string) http.Header {
 			changed = make(http.Header, len(out))
 		}
 
-		changed.Set(name, out[name])
+		changed[canonical] = slices.Clone(out[name])
 	}
 
 	return changed
+}
+
+// requestChange returns the change a plugin stated for the request flow, as mcpd's own type.
+func requestChange(c *pluginv1.RequestChange) *Change {
+	return &Change{
+		Body:          c.GetBody(),
+		RemoveHeaders: c.GetRemoveHeaders(),
+		SetHeaders:    expandValues(c.GetSetHeaders()),
+	}
+}
+
+// responseChange returns the change a plugin stated for the response flow, as mcpd's own type.
+func responseChange(c *pluginv1.ResponseChange) *Change {
+	return &Change{
+		Body:          c.GetBody(),
+		RemoveHeaders: c.GetRemoveHeaders(),
+		SetHeaders:    expandValues(c.GetSetHeaders()),
+		StatusCode:    c.StatusCode,
+	}
+}
+
+// modifiedRequest returns the request a plugin asks the host to send in place of the one it received,
+// or nil where the plugin asks for no change.
+//
+// NOTE: The plugin contract deprecates this field in favor of a change that carries only the parts a
+// host can apply. The host reads it so a plugin built against the older contract keeps working.
+//
+//nolint:staticcheck // SA1019: read deliberately, for plugins built against the older contract.
+func modifiedRequest(resp *pluginv1.HTTPResponse) *pluginv1.HTTPRequest {
+	return resp.ModifiedRequest
 }

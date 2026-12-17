@@ -29,6 +29,36 @@ type Plugin interface {
 	Stop(ctx context.Context) error
 }
 
+// Change is a modification a plugin asks mcpd to apply to the request or the response it was given.
+// The zero value asks for nothing.
+type Change struct {
+	// Body replaces the body. Read it through ReplacementBody rather than directly.
+	Body []byte
+
+	// RemoveHeaders names the headers to delete.
+	RemoveHeaders []string
+
+	// SetHeaders replaces every value each name it carries holds.
+	SetHeaders http.Header
+
+	// StatusCode replaces the status code. It is set only from a change a plugin returned on the
+	// response flow.
+	StatusCode *int32
+}
+
+// ReplacementBody returns the body a plugin asks mcpd to send in place of the one it was given, and
+// reports whether the plugin asked for a body change at all.
+//
+// NOTE: An empty body clears the body, so presence is the nil check this returns rather than the
+// length. A caller that tests the length instead reads a request to clear the body as no request.
+func (c *Change) ReplacementBody() ([]byte, bool) {
+	if c == nil {
+		return nil, false
+	}
+
+	return c.Body, c.Body != nil
+}
+
 // HTTPRequest represents an HTTP request passed to plugins.
 type HTTPRequest struct {
 	// Method is the HTTP method (GET, POST, etc.).
@@ -62,6 +92,14 @@ type HTTPResponse struct {
 	// ModifiedRequest is the modified request for content transformation plugins.
 	// Only valid for content category plugins with CanModify=true.
 	ModifiedRequest *HTTPRequest
+
+	// Change is the modification a plugin stated for the flow it was called on, and is nil when the
+	// plugin stated none.
+	//
+	// NOTE: A plugin states a change or returns a whole modified request, never both. The plugin
+	// contract gives a stated change precedence, and the adapter drops ModifiedRequest when it sets
+	// this field.
+	Change *Change
 }
 
 // Instance represents a running plugin instance.

@@ -41,17 +41,23 @@ func readContext(t *testing.T, path string) map[string]context.ServerExecutionCo
 func writeContext(t *testing.T) string {
 	t.Helper()
 
+	return writeContextFile(t, `[servers." github".volumes]
+workspace = "/padded"
+
+[servers.github.volumes]
+workspace = "/trimmed"
+`)
+}
+
+// writeContextFile writes the given execution context content to a new file and returns its path.
+func writeContextFile(t *testing.T, content string) string {
+	t.Helper()
+
 	// NOTE: The execution context refuses to save into a directory other users can read.
 	dir := t.TempDir()
 	require.NoError(t, os.Chmod(dir, 0o700))
 
 	path := filepath.Join(dir, "secrets.toml")
-	content := `[servers." github".volumes]
-workspace = "/padded"
-
-[servers.github.volumes]
-workspace = "/trimmed"
-`
 	require.NoError(t, os.WriteFile(path, []byte(content), 0o600))
 
 	return path
@@ -105,12 +111,120 @@ func TestCommands_ChangeTheKeyHeldExactly(t *testing.T) {
 			servers := readContext(t, path)
 
 			if tc.wantPaddedVolumes == nil {
-				require.Empty(t, servers[" github"].Volumes)
+				require.Empty(t, servers[" github"].RawVolumes)
 			} else {
-				require.Equal(t, tc.wantPaddedVolumes, servers[" github"].Volumes)
+				require.Equal(t, tc.wantPaddedVolumes, servers[" github"].RawVolumes)
 			}
 
-			require.Equal(t, context.VolumeExecutionContext{"workspace": "/trimmed"}, servers["github"].Volumes)
+			require.Equal(t, context.VolumeExecutionContext{"workspace": "/trimmed"}, servers["github"].RawVolumes)
+		})
+	}
+}
+
+// TestCommands_KeepAReferenceTheFileHolds covers every command that keeps a value it did not change,
+// because those are the ones that can write a resolved value back over a reference.
+func TestCommands_KeepAReferenceTheFileHolds(t *testing.T) {
+	t.Setenv("REFERENCED_VALUE", "/resolved")
+
+	tests := []struct {
+		name    string
+		newCmd  func(*cmd.BaseCmd, ...cmdopts.CmdOption) (*cobra.Command, error)
+		args    []string
+		changed string
+		absent  string
+	}{
+		{
+			name:    "set",
+			newCmd:  NewSetCmd,
+			args:    []string{"github", "--", "--data=/unrelated"},
+			changed: "/unrelated",
+		},
+		{
+			name:    "remove",
+			newCmd:  NewRemoveCmd,
+			args:    []string{"github", "--", "--other"},
+			changed: "workspace",
+			absent:  "other",
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			path := writeContextFile(t, `[servers.github.volumes]
+workspace = "${REFERENCED_VALUE}"
+other = "/kept"
+`)
+
+			c, err := tc.newCmd(&cmd.BaseCmd{}, cmdopts.WithContextLoader(contextLoader{path: path}))
+			require.NoError(t, err)
+
+			var output bytes.Buffer
+			c.SetOut(&output)
+			c.SetErr(&output)
+			c.SetArgs(tc.args)
+
+			require.NoError(t, c.Execute())
+
+			saved, err := os.ReadFile(path)
+			require.NoError(t, err)
+
+			require.Contains(t, string(saved), tc.changed, "the change reaches the file")
+			if tc.absent != "" {
+				require.NotContains(t, string(saved), tc.absent, "the change reaches the file")
+			}
+
+			require.Contains(t, string(saved), "${REFERENCED_VALUE}")
+			require.NotContains(t, string(saved), "/resolved")
+		})
+	}
+}
+
+func TestCommands_ReportNoChangeWhenNothingChanges(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		content string
+		newCmd  func(*cmd.BaseCmd, ...cmdopts.CmdOption) (*cobra.Command, error)
+		args    []string
+	}{
+		{
+			name:    "clear",
+			content: "[servers.github.env]\nTOKEN = \"kept\"\n",
+			newCmd:  NewClearCmd,
+			args:    []string{"github", "--force"},
+		},
+		{
+			name:    "remove",
+			content: "[servers.github.volumes]\nworkspace = \"/kept\"\n",
+			newCmd:  NewRemoveCmd,
+			args:    []string{"github", "--", "--absent"},
+		},
+		{
+			name:    "set",
+			content: "[servers.github.volumes]\nworkspace = \"/kept\"\n",
+			newCmd:  NewSetCmd,
+			args:    []string{"github", "--", "--workspace=/kept"},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			path := writeContextFile(t, tc.content)
+
+			c, err := tc.newCmd(&cmd.BaseCmd{}, cmdopts.WithContextLoader(contextLoader{path: path}))
+			require.NoError(t, err)
+
+			var output bytes.Buffer
+			c.SetOut(&output)
+			c.SetErr(&output)
+			c.SetArgs(tc.args)
+
+			require.NoError(t, c.Execute())
+			require.Contains(t, output.String(), "No changes")
+			require.NotContains(t, output.String(), "✓")
 		})
 	}
 }
@@ -185,4 +299,24 @@ func TestListCmd_ReportsTheKeyHeldExactly(t *testing.T) {
 	require.NoError(t, c.Execute())
 	require.Contains(t, output.String(), "/padded")
 	require.NotContains(t, output.String(), "/trimmed")
+}
+
+func TestListCmd_ReportsTheTextTheFileHolds(t *testing.T) {
+	t.Setenv("REFERENCED_VALUE", "/resolved")
+
+	path := writeContextFile(t, `[servers.github.volumes]
+workspace = "${REFERENCED_VALUE}"
+`)
+
+	c, err := NewListCmd(&cmd.BaseCmd{}, cmdopts.WithContextLoader(contextLoader{path: path}))
+	require.NoError(t, err)
+
+	var output bytes.Buffer
+	c.SetOut(&output)
+	c.SetErr(&output)
+	c.SetArgs([]string{"github"})
+
+	require.NoError(t, c.Execute())
+	require.Contains(t, output.String(), "${REFERENCED_VALUE}")
+	require.NotContains(t, output.String(), "/resolved")
 }

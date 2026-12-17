@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"runtime"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -13,6 +14,7 @@ import (
 // have the correct permissions on the filesystem.
 func TestFileCreationPermissions(t *testing.T) {
 	t.Parallel()
+	skipWithoutPOSIXPermissions(t)
 
 	tests := []struct {
 		name     string
@@ -54,6 +56,7 @@ func TestFileCreationPermissions(t *testing.T) {
 // have the correct permissions on the filesystem.
 func TestDirectoryCreationPermissions(t *testing.T) {
 	t.Parallel()
+	skipWithoutPOSIXPermissions(t)
 
 	tests := []struct {
 		name     string
@@ -96,6 +99,7 @@ func TestDirectoryCreationPermissions(t *testing.T) {
 // have the correct permissions on the filesystem.
 func TestOpenFilePermissions(t *testing.T) {
 	t.Parallel()
+	skipWithoutPOSIXPermissions(t)
 
 	tests := []struct {
 		name     string
@@ -143,6 +147,7 @@ func TestOpenFilePermissions(t *testing.T) {
 // permissions regardless of parent directory permissions.
 func TestPermissionInheritance(t *testing.T) {
 	t.Parallel()
+	skipWithoutPOSIXPermissions(t)
 
 	tempDir := t.TempDir()
 
@@ -263,5 +268,15 @@ func TestPermissionStringRepresentation(t *testing.T) {
 			require.Contains(t, octalFormatted, tc.expectedOctal,
 				"Permission %s octal format should contain %s, got: %s", tc.name, tc.expectedOctal, octalFormatted)
 		})
+	}
+}
+
+// skipWithoutPOSIXPermissions skips the test when the platform does not enforce POSIX mode bits.
+// Windows reports 0666 for every file and 0777 for every directory, whatever mode was requested.
+func skipWithoutPOSIXPermissions(t *testing.T) {
+	t.Helper()
+
+	if runtime.GOOS == "windows" {
+		t.Skip("POSIX permissions are not enforced on this platform")
 	}
 }

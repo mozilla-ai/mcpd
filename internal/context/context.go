@@ -27,37 +27,24 @@ type ExecutionContextConfig struct {
 }
 
 // ServerExecutionContext stores execution context data for an MCP server.
+// The RawArgs, RawEnv and RawVolumes fields hold the text the file holds, and the Args, Env and Volumes
+// methods derive from them with every variable reference resolved, so the two forms cannot disagree.
 //
-// The Args, Env, and Volumes fields contain expanded values with environment variables resolved.
-// These should not be used directly when starting MCP servers, as they may contain
-// cross-server references that pose security risks.
-//
-// Instead, use the server's SafeArgs(), SafeEnv(), and SafeVolumes() methods (in the runtime package)
-// which filter out cross-server references using the RawArgs, RawEnv, and RawVolumes fields.
+// NOTE: The resolved form should not be used when starting MCP servers, because it may contain
+// cross-server references that pose security risks. Use the server's SafeArgs, SafeEnv and SafeVolumes
+// methods (in the runtime package), which filter those out.
 type ServerExecutionContext struct {
 	// Name is the server name.
 	Name string `toml:"-"`
 
-	// Args contains command-line arguments with environment variables expanded.
-	// NOTE: Use runtime.Server.SafeArgs() for filtered access when starting servers.
-	Args []string `toml:"args,omitempty"`
+	// RawArgs holds the command-line arguments as the file holds them.
+	RawArgs []string `toml:"args,omitempty"`
 
-	// Env contains environment variables with values expanded.
-	// NOTE: Use runtime.Server.SafeEnv() for filtered access when starting servers.
-	Env map[string]string `toml:"env,omitempty"`
+	// RawEnv holds the environment variables as the file holds them.
+	RawEnv map[string]string `toml:"env,omitempty"`
 
-	// Volumes maps volume names to their host paths or named volumes with environment variables expanded.
-	// NOTE: Use runtime.Server.SafeVolumes() for filtered access when starting servers.
-	Volumes VolumeExecutionContext `toml:"volumes,omitempty"`
-
-	// RawArgs stores unexpanded command-line arguments used for cross-server filtering decisions.
-	RawArgs []string `toml:"-"`
-
-	// RawEnv stores unexpanded environment variables used for cross-server filtering decisions.
-	RawEnv map[string]string `toml:"-"`
-
-	// RawVolumes stores unexpanded volume mappings used for cross-server filtering decisions.
-	RawVolumes VolumeExecutionContext `toml:"-"`
+	// RawVolumes holds the volume mappings as the file holds them.
+	RawVolumes VolumeExecutionContext `toml:"volumes,omitempty"`
 }
 
 // VolumeExecutionContext maps volume names to their host paths or named volumes.
@@ -94,9 +81,6 @@ func (c *ExecutionContextConfig) Get(name string) (ServerExecutionContext, bool)
 	if srv, ok := c.Servers[c.key(name)]; ok {
 		return ServerExecutionContext{
 			Name:       srv.Name,
-			Args:       slices.Clone(srv.Args),
-			Env:        maps.Clone(srv.Env),
-			Volumes:    maps.Clone(srv.Volumes),
 			RawArgs:    slices.Clone(srv.RawArgs),
 			RawEnv:     maps.Clone(srv.RawEnv),
 			RawVolumes: maps.Clone(srv.RawVolumes),
@@ -171,6 +155,9 @@ func (c *ExecutionContextConfig) SaveExportedConfig() error {
 // If the context is new and non-empty, it adds it.
 // Returns the operation performed (Created, Updated, Deleted, or Noop),
 // and writes changes to disk if applicable.
+//
+// NOTE: Noop accompanies an error as well as a successful no-change call, so a caller must read the
+// error before the result.
 func (c *ExecutionContextConfig) Upsert(ec ServerExecutionContext) (UpsertResult, error) {
 	if strings.TrimSpace(ec.Name) == "" {
 		return Noop, fmt.Errorf("server name cannot be empty")
@@ -206,35 +193,43 @@ func (c *ExecutionContextConfig) Upsert(ec ServerExecutionContext) (UpsertResult
 	}
 
 	if err := c.SaveConfig(); err != nil {
+		// The entry is put back, so a save that fails leaves this value holding what the stored file
+		// holds and makes the reported Noop true of both.
+		if exists {
+			c.Servers[key] = current
+		} else {
+			delete(c.Servers, key)
+		}
+
 		return Noop, fmt.Errorf("error saving execution context config: %w", err)
 	}
 
 	return op, nil
 }
 
-// Equals checks if this ServerExecutionContext is equal to another.
-func (s *ServerExecutionContext) Equals(b ServerExecutionContext) bool {
-	if s.Name != b.Name {
+// Args reports the command-line arguments with every variable reference resolved.
+// A reference to a variable that is not set resolves to an empty string.
+func (s ServerExecutionContext) Args() []string {
+	return expandedSlice(s.RawArgs)
+}
+
+// Env reports the environment variables with every value's references resolved.
+// A reference to a variable that is not set resolves to an empty string.
+func (s ServerExecutionContext) Env() map[string]string {
+	return expandedMap(s.RawEnv)
+}
+
+// Equals reports whether this ServerExecutionContext holds the same stored form as another.
+// The resolved form follows from the stored form, so it carries no further difference.
+//
+// NOTE: The name is the key that holds the entry rather than part of the stored form, so it is not
+// compared. A caller that needs to tell two servers apart must compare their identity itself.
+func (s ServerExecutionContext) Equals(b ServerExecutionContext) bool {
+	if !slices.Equal(s.RawArgs, b.RawArgs) {
 		return false
 	}
 
-	if !equalSlices(s.Args, b.Args) {
-		return false
-	}
-
-	if len(s.Env) != len(b.Env) || !maps.Equal(s.Env, b.Env) {
-		return false
-	}
-
-	if !maps.Equal(s.Volumes, b.Volumes) {
-		return false
-	}
-
-	if !equalSlices(s.RawArgs, b.RawArgs) {
-		return false
-	}
-
-	if len(s.RawEnv) != len(b.RawEnv) || !maps.Equal(s.RawEnv, b.RawEnv) {
+	if !maps.Equal(s.RawEnv, b.RawEnv) {
 		return false
 	}
 
@@ -246,8 +241,35 @@ func (s *ServerExecutionContext) Equals(b ServerExecutionContext) bool {
 }
 
 // IsEmpty returns true if the ServerExecutionContext has no args, env vars, or volumes.
-func (s *ServerExecutionContext) IsEmpty() bool {
-	return len(s.Args) == 0 && len(s.Env) == 0 && len(s.Volumes) == 0
+func (s ServerExecutionContext) IsEmpty() bool {
+	return len(s.RawArgs) == 0 && len(s.RawEnv) == 0 && len(s.RawVolumes) == 0
+}
+
+// Volumes reports the volume mappings with every path's references resolved.
+// A reference to a variable that is not set resolves to an empty string.
+func (s ServerExecutionContext) Volumes() VolumeExecutionContext {
+	return expandedMap(s.RawVolumes)
+}
+
+// WithArgs returns the context storing the given command-line arguments as given.
+func (s ServerExecutionContext) WithArgs(args []string) ServerExecutionContext {
+	s.RawArgs = slices.Clone(args)
+
+	return s
+}
+
+// WithEnv returns the context storing the given environment variables as given.
+func (s ServerExecutionContext) WithEnv(env map[string]string) ServerExecutionContext {
+	s.RawEnv = maps.Clone(env)
+
+	return s
+}
+
+// WithVolumes returns the context storing the given volume mappings as given.
+func (s ServerExecutionContext) WithVolumes(volumes VolumeExecutionContext) ServerExecutionContext {
+	s.RawVolumes = maps.Clone(volumes)
+
+	return s
 }
 
 // NewExecutionContextConfig returns a newly initialized ExecutionContextConfig.
@@ -258,27 +280,171 @@ func NewExecutionContextConfig(path string) *ExecutionContextConfig {
 	}
 }
 
-// equalSlices compares two string slices for equality, ignoring order.
-func equalSlices(a []string, b []string) bool {
-	if len(a) != len(b) {
-		return false
+// NewExportedContext returns an execution context storing the given arguments and environment variables
+// for a deployment other than the one running now.
+//
+// NOTE: The values name variables of that deployment, so only the stored form of the returned context
+// carries meaning. Its Args and Env methods resolve against this process and must not be read.
+func NewExportedContext(name string, args []string, env map[string]string) ServerExecutionContext {
+	return ServerExecutionContext{
+		Name:    name,
+		RawArgs: slices.Clone(args),
+		RawEnv:  maps.Clone(env),
 	}
-
-	sortedA := slices.Clone(a)
-	slices.Sort(sortedA)
-
-	sortedB := slices.Clone(b)
-	slices.Sort(sortedB)
-
-	return slices.Equal(sortedA, sortedB)
 }
 
-// loadExecutionContextConfig loads a runtime execution context file from disk and expands environment variables.
+// encodeTempConfig encodes the configuration into a new file beside the given path and reports where that
+// file is. A path is reported whenever the file was created, including alongside an error, so the caller
+// can remove a file that does not hold the whole configuration.
 //
-// The function parses the TOML file at the specified path and automatically expands all ${VAR} references
-// in both args and env fields using os.ExpandEnv. Non-existent environment variables are expanded to
-// empty strings. This ensures that the loaded configuration contains actual values ready for runtime use,
-// rather than template strings that require later expansion.
+// NOTE: The file shares a directory with the stored one, so it sits on the same filesystem and a rename
+// onto the stored path is atomic.
+func (c *ExecutionContextConfig) encodeTempConfig(
+	path string,
+	fileMode os.FileMode,
+) (tmpPath string, err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
+	if err != nil {
+		return "", fmt.Errorf("could not create a file to replace '%s': %w", path, err)
+	}
+
+	// NOTE: A close that fails to flush loses what was encoded, so that error reaches the caller rather
+	// than being reported as a written file.
+	defer func() {
+		err = errors.Join(err, f.Close())
+	}()
+
+	// The file is created private to this user, so the mode the caller asked for is set explicitly.
+	if chmodErr := f.Chmod(fileMode); chmodErr != nil {
+		return f.Name(), fmt.Errorf("could not set permissions on the file replacing '%s': %w", path, chmodErr)
+	}
+
+	if encErr := toml.NewEncoder(f).Encode(c); encErr != nil {
+		return f.Name(), fmt.Errorf("could not encode execution context to file '%s': %w", path, encErr)
+	}
+
+	// NOTE: The contents reach the device before the caller renames the file into place. A rename can
+	// otherwise be durable while the contents are not, which loses the configuration it replaced.
+	if syncErr := f.Sync(); syncErr != nil {
+		return f.Name(), fmt.Errorf("could not flush the file replacing '%s': %w", path, syncErr)
+	}
+
+	return f.Name(), nil
+}
+
+// ensureLinkedFile creates the file a symlink names where that file is not there yet, so that resolving
+// the given path reports a file rather than failing.
+//
+// NOTE: The operating system follows the link, so a chain of links ending at a file that is not there yet
+// has the file the last link names created. A path that is not a symlink is left alone.
+func ensureLinkedFile(path string, fileMode os.FileMode) error {
+	_, err := os.Stat(path)
+	if err == nil {
+		// The path reaches a file, so there is nothing to create.
+		return nil
+	}
+
+	if !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("could not inspect the execution context file '%s': %w", path, err)
+	}
+
+	// The path reaches nothing, so a link stored at it names a file that is not there yet.
+	info, err := os.Lstat(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("could not inspect the execution context path '%s': %w", path, err)
+		}
+
+		// Nothing is stored at the path, so the save creates the file itself.
+		return nil
+	}
+
+	if info.Mode()&os.ModeSymlink == 0 {
+		return nil
+	}
+
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY, fileMode)
+	if err != nil {
+		return fmt.Errorf("could not create the execution context file that '%s' names: %w", path, err)
+	}
+
+	if err := f.Close(); err != nil {
+		return fmt.Errorf("could not close the execution context file that '%s' names: %w", path, err)
+	}
+
+	return nil
+}
+
+// ensureStoredTarget reports the file a save replaces and the mode to give it.
+//
+// NOTE: A path naming a symlink resolves to the file it names, so the link survives the save. Replacing
+// the link would leave that file holding what it held before, with every later read taking the new
+// location instead. A link naming a file that is not there yet has that file created, so a first save
+// through such a link keeps it as well. Permission bits already at least as restrictive as the requested
+// ones are kept, so a save does not widen the bits an operator tightened. A rename replaces the file
+// itself, so nothing else it carries survives.
+func ensureStoredTarget(path string, fileMode os.FileMode) (string, os.FileMode, error) {
+	if err := ensureLinkedFile(path, fileMode); err != nil {
+		return "", 0, err
+	}
+
+	resolved, err := filepath.EvalSymlinks(path)
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			return "", 0, fmt.Errorf("could not resolve the execution context path '%s': %w", path, err)
+		}
+
+		// Nothing is stored at the path yet, so there is no link to follow and no mode to keep.
+		return path, fileMode, nil
+	}
+
+	info, err := os.Stat(resolved)
+	if err != nil {
+		return "", 0, fmt.Errorf("could not inspect the execution context file '%s': %w", resolved, err)
+	}
+
+	if held := info.Mode().Perm(); held&^fileMode == 0 {
+		return resolved, held, nil
+	}
+
+	return resolved, fileMode, nil
+}
+
+// expandedMap returns the values with every variable reference resolved.
+// A reference to a variable that is not set resolves to an empty string.
+func expandedMap(values map[string]string) map[string]string {
+	if values == nil {
+		return nil
+	}
+
+	out := make(map[string]string, len(values))
+	for k, v := range values {
+		out[k] = os.ExpandEnv(v)
+	}
+
+	return out
+}
+
+// expandedSlice returns the values with every variable reference resolved.
+// A reference to a variable that is not set resolves to an empty string.
+func expandedSlice(values []string) []string {
+	if values == nil {
+		return nil
+	}
+
+	out := make([]string, len(values))
+	for i, v := range values {
+		out[i] = os.ExpandEnv(v)
+	}
+
+	return out
+}
+
+// loadExecutionContextConfig loads a runtime execution context file from disk.
+//
+// Each server in the returned configuration holds its arguments, environment variables and volume
+// mappings as the file holds them, and reports them with every ${VAR} reference resolved. A reference to
+// a variable that is not set resolves to an empty string.
 func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 	cfg := NewExecutionContextConfig(path)
 
@@ -294,34 +460,9 @@ func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 		return nil, fmt.Errorf("execution context file '%s' could not be parsed: %w", path, err)
 	}
 
-	// Manually set the name field for each ServerExecutionContext and expand all ${VAR} references.
+	// The decoder has no key for the name, so each entry takes it from the key that holds it.
 	for name, server := range cfg.Servers {
 		server.Name = name
-
-		// Store raw args before expansion for filtering decisions.
-		server.RawArgs = slices.Clone(server.Args)
-
-		// Store raw env vars before expansion for filtering decisions.
-		server.RawEnv = maps.Clone(server.Env)
-
-		// Store raw volumes before expansion for filtering decisions.
-		server.RawVolumes = maps.Clone(server.Volumes)
-
-		// Expand args.
-		for i, arg := range server.Args {
-			server.Args[i] = os.ExpandEnv(arg)
-		}
-
-		// Expand env vars.
-		for k, v := range server.Env {
-			server.Env[k] = os.ExpandEnv(v)
-		}
-
-		// Expand volume paths.
-		for k, v := range server.Volumes {
-			server.Volumes[k] = os.ExpandEnv(v)
-		}
-
 		cfg.Servers[name] = server
 	}
 
@@ -329,7 +470,12 @@ func loadExecutionContextConfig(path string) (*ExecutionContextConfig, error) {
 }
 
 // saveConfig saves the execution context configuration to a file with the specified directory and file permissions.
-func (c *ExecutionContextConfig) saveConfig(ensureDirFunc func(string) error, fileMode os.FileMode) error {
+// The stored file is replaced rather than rewritten, so a save that fails leaves the configuration that
+// was stored before it in place.
+func (c *ExecutionContextConfig) saveConfig(
+	ensureDirFunc func(string) error,
+	fileMode os.FileMode,
+) error {
 	path := c.filePath
 	if path == "" {
 		return fmt.Errorf("config file path not present")
@@ -340,23 +486,27 @@ func (c *ExecutionContextConfig) saveConfig(ensureDirFunc func(string) error, fi
 		return fmt.Errorf("could not ensure execution context directory exists: %w", err)
 	}
 
-	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE|os.O_TRUNC, fileMode)
+	target, mode, err := ensureStoredTarget(path, fileMode)
 	if err != nil {
-		return fmt.Errorf("could not create file '%s': %w", path, err)
+		return err
 	}
 
-	// Defer the closing of the file once it's opened.
-	// Ensuring that if an error occurs during closing, then it can be passed back to the caller.
-	defer func(f *os.File) {
-		closeErr := f.Close()
-		if closeErr != nil {
-			err = errors.Join(err, closeErr)
+	tmpPath, err := c.encodeTempConfig(target, mode)
+	if err != nil {
+		// The new file holds part of the configuration, so it is removed rather than left beside the
+		// stored one.
+		if tmpPath != "" {
+			err = errors.Join(err, os.Remove(tmpPath))
 		}
-	}(f)
 
-	encoder := toml.NewEncoder(f)
-	if err := encoder.Encode(c); err != nil {
-		return fmt.Errorf("could not encode execution context to file '%s': %w", path, err)
+		return err
+	}
+
+	if err := os.Rename(tmpPath, target); err != nil {
+		return errors.Join(
+			fmt.Errorf("could not replace execution context file '%s': %w", target, err),
+			os.Remove(tmpPath),
+		)
 	}
 
 	return nil

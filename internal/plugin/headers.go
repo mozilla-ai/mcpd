@@ -32,6 +32,23 @@ var reservedHeaders = map[string]struct{}{
 	"Vary":                             {},
 }
 
+// canonicalHeaderNames returns names in canonical form, sorted, so a log line reads the same on every
+// call.
+func canonicalHeaderNames(names []string) []string {
+	if len(names) == 0 {
+		return nil
+	}
+
+	out := make([]string, 0, len(names))
+	for _, name := range names {
+		out = append(out, http.CanonicalHeaderKey(name))
+	}
+
+	slices.Sort(out)
+
+	return slices.Compact(out)
+}
+
 // isReservedHeader reports whether name is a header a plugin must not set.
 func isReservedHeader(name string) bool {
 	_, ok := reservedHeaders[http.CanonicalHeaderKey(name)]

@@ -97,27 +97,23 @@ func (s *Server) EqualsExceptTools(other *Server) bool {
 }
 
 // SafeArgs returns the server's command-line arguments with cross-server references filtered out.
-// Arguments are already expanded at load time.
 func (s *Server) SafeArgs() []string {
-	return s.filterArgs(s.Args)
+	return s.filterArgs()
 }
 
 // SafeEnv returns the server's entire set of environment variables with cross-server references
 // filtered out and server-specific overrides applied.
-// Environment variables are already expanded at load time.
 func (s *Server) SafeEnv() []string {
 	return s.safeEnvWithBase(os.Environ())
 }
 
 // SafeEnvIsolated returns only the server's configured environment variables without inheriting from os.Environ().
 // Cross-server references are filtered out.
-// Environment variables are already expanded at load time.
 func (s *Server) SafeEnvIsolated() []string {
 	return s.safeEnvWithBase(nil)
 }
 
 // SafeVolumes returns the server's volumes with cross-server references filtered out.
-// Volume paths are already expanded at load time.
 func (s *Server) SafeVolumes() []Volume {
 	return s.filterVolumes(s.volumes)
 }
@@ -125,9 +121,11 @@ func (s *Server) SafeVolumes() []Volume {
 // computeVolumes populates the volumes field by combining static config with runtime mappings.
 // Only includes volumes that either have runtime config or are required.
 func (s *Server) computeVolumes() {
+	runtimeVolumes := s.ServerExecutionContext.Volumes()
+
 	s.volumes = make([]Volume, 0, len(s.ServerEntry.Volumes))
 	for name, entry := range s.ServerEntry.Volumes {
-		from, exists := s.ServerExecutionContext.Volumes[name]
+		from, exists := runtimeVolumes[name]
 
 		// Skip optional volumes without runtime configuration.
 		if !entry.Required && !exists {
@@ -144,8 +142,10 @@ func (s *Server) computeVolumes() {
 
 // safeEnvWithBase safely builds the server's environment starting from the given base environment.
 func (s *Server) safeEnvWithBase(baseEnvs []string) []string {
-	overrideEnvs := make([]string, 0, len(s.Env))
-	for k, v := range s.Env {
+	env := s.Env()
+
+	overrideEnvs := make([]string, 0, len(env))
+	for k, v := range env {
 		overrideEnvs = append(overrideEnvs, fmt.Sprintf("%s=%s", k, v))
 	}
 
@@ -155,7 +155,6 @@ func (s *Server) safeEnvWithBase(baseEnvs []string) []string {
 	// Filter the environment to remove vars for other MCP servers or mcpd itself.
 	filteredEnvs := s.filterEnv(mergedEnvs)
 
-	// No expansion needed - env vars are already expanded at load time.
 	return filteredEnvs
 }
 
@@ -163,9 +162,11 @@ func (s *Server) safeEnvWithBase(baseEnvs []string) []string {
 func (s *Server) validateRequiredEnvVars() error {
 	var errs error
 
+	env := s.Env()
+
 	for _, key := range s.RequiredEnvVars {
 		// TODO: Verify if we need to check the value (and what is valid for a value).
-		if v, ok := s.Env[key]; !ok || v == "" {
+		if v, ok := env[key]; !ok || v == "" {
 			errs = errors.Join(errs, fmt.Errorf("required env var %s not set or empty", key))
 		}
 	}
@@ -180,7 +181,7 @@ func (s *Server) validateRequiredPositionalArgs() error {
 	positionalCount := 0
 
 	// Count positional args (non-flag arguments before the first flag)
-	for _, arg := range s.Args {
+	for _, arg := range s.Args() {
 		if strings.HasPrefix(arg, "--") {
 			break // Stop counting at first flag
 		}
@@ -207,13 +208,15 @@ func (s *Server) validateRequiredPositionalArgs() error {
 func (s *Server) validateRequiredValueArgs() error {
 	var errs error
 
+	args := s.Args()
+
 	// Validate required value args (must have an associated value)
 	for _, key := range s.RequiredValueArgs {
 		found := false
 		// Using counter to allow us to look ahead to check for values that are supplied separately.
 		// e.g. ["--foo=bar"] vs. ["--foo", "bar"] which are both valid.
-		for i := 0; i < len(s.Args); i++ {
-			arg := s.Args[i]
+		for i := 0; i < len(args); i++ {
+			arg := args[i]
 
 			// Validate --foo=bar
 			if strings.HasPrefix(arg, key+"=") {
@@ -223,7 +226,7 @@ func (s *Server) validateRequiredValueArgs() error {
 
 			// Validate --foo bar
 			// NOTE: Doesn't support validating short flags being the next value.
-			if arg == key && i+1 < len(s.Args) && !strings.HasPrefix(s.Args[i+1], "--") {
+			if arg == key && i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
 				found = true
 				break
 			}
@@ -240,11 +243,13 @@ func (s *Server) validateRequiredValueArgs() error {
 func (s *Server) validateRequiredBoolArgs() error {
 	var errs error
 
+	args := s.Args()
+
 	// Validate required bool args (must be present, no value needed)
 	for _, key := range s.RequiredBoolArgs {
 		found := false
 
-		for _, arg := range s.Args {
+		for _, arg := range args {
 			if arg == key {
 				found = true
 				break
@@ -262,9 +267,11 @@ func (s *Server) validateRequiredBoolArgs() error {
 func (s *Server) validateRequiredVolumes() error {
 	var errs error
 
+	runtimeVolumes := s.ServerExecutionContext.Volumes()
+
 	for name, entry := range s.ServerEntry.Volumes {
 		if entry.Required {
-			from, exists := s.ServerExecutionContext.Volumes[name]
+			from, exists := runtimeVolumes[name]
 			if !exists || from == "" {
 				errs = errors.Join(errs, fmt.Errorf("required volume '%s' not configured or empty", name))
 			}
@@ -341,6 +348,14 @@ func (s *Server) exportArgs(appName string, recordContractFunc func(k, v string)
 // envVarsToContract converts environment variable mappings to contract format.
 // Takes a map of env var name → placeholder reference (e.g., "API_KEY" → "${MCPD__SERVER__API_KEY}")
 // Returns a map of placeholder name → placeholder reference (e.g., "MCPD__SERVER__API_KEY" → "${MCPD__SERVER__API_KEY}")
+// envServerName returns name in the form it takes inside an environment variable name.
+//
+// NOTE: A hyphen and an underscore both become an underscore, so this form does not distinguish two
+// names that differ only by which of the two they use.
+func envServerName(name domain.ServerName) string {
+	return strings.ReplaceAll(strings.ToUpper(name.String()), "-", "_")
+}
+
 func envVarsToContract(envs map[string]string) map[string]string {
 	contract := make(map[string]string, len(envs))
 
@@ -370,7 +385,7 @@ func (s *Server) exportEnvVars(appName string) map[string]string {
 	}
 
 	// Update with any vars that were set in runtime execution context config.
-	for k := range s.Env {
+	for k := range s.Env() {
 		// Skip if we've already captured this variable via required env vars.
 		if _, ok := envs[k]; !ok {
 			envVarName := buildEnvVarName(appName, s.Name().String(), k)
@@ -481,7 +496,7 @@ func (s *Server) exportRuntimeArgs(
 	recordContractFunc func(k, v string),
 ) []string {
 	// Filter out args with cross-server references.
-	filteredArgs := s.filterArgs(s.Args)
+	filteredArgs := s.filterArgs()
 	if len(filteredArgs) == 0 {
 		return nil
 	}
@@ -521,11 +536,7 @@ func (s *Servers) Export(path string) (map[string]string, error) {
 		// TODO: Export volumes similar to args and env, creating contract entries for volume paths.
 
 		// Store the parsed and sanitized data in the new portable execution context.
-		pec.Servers[srv.Name().String()] = context.ServerExecutionContext{
-			Name: srv.Name().String(),
-			Args: args,
-			Env:  envs,
-		}
+		pec.Servers[srv.Name().String()] = context.NewExportedContext(srv.Name().String(), args, envs)
 	}
 
 	// Save the fully formed portable execution context.
@@ -549,13 +560,30 @@ func AggregateConfigs(
 	// leaving the other unreachable and its process unmanaged.
 	seen := make(map[string]string, len(cfg.ListServers()))
 
+	// A server resolves its own values under a prefix built from its name, so a pair sharing one
+	// prefix would each resolve the other's values.
+	seenEnvNames := make(map[string]string, len(cfg.ListServers()))
+
 	for _, s := range cfg.ListServers() {
-		key := domain.ServerName(s.Name).Key()
+		name := domain.ServerName(s.Name)
+
+		key := name.Key()
 		if first, ok := seen[key]; ok {
 			return nil, fmt.Errorf("duplicate server name '%s': already declared as '%s'", s.Name, first)
 		}
 
 		seen[key] = s.Name
+
+		envName := envServerName(name)
+		if first, ok := seenEnvNames[envName]; ok {
+			return nil, fmt.Errorf(
+				"server names '%s' and '%s' share one environment variable prefix",
+				s.Name,
+				first,
+			)
+		}
+
+		seenEnvNames[envName] = s.Name
 
 		runtimeServer := Server{
 			ServerEntry: config.ServerEntry{
@@ -571,15 +599,9 @@ func AggregateConfigs(
 		}
 
 		// Update with execution context if we have any for this server.
+		// Get returns a copy, so the whole context is taken rather than field by field.
 		if executionCtx, ok := executionContextCfg.Get(s.Name); ok {
-			runtimeServer.ServerExecutionContext = context.ServerExecutionContext{
-				Args:       executionCtx.Args,
-				Env:        executionCtx.Env,
-				Volumes:    executionCtx.Volumes,
-				RawArgs:    executionCtx.RawArgs,
-				RawEnv:     executionCtx.RawEnv,
-				RawVolumes: executionCtx.RawVolumes,
-			}
+			runtimeServer.ServerExecutionContext = executionCtx
 		}
 
 		// Populate volumes field by combining static config with runtime mappings.
@@ -707,7 +729,7 @@ func (s *Server) filterEnv(env []string) []string {
 	}
 
 	appName := "MCPD" // TODO: Fix import cycle that occurs if we use strings.ToUpper(cmd.AppName())
-	srvName := strings.ReplaceAll(strings.ToUpper(s.Name().String()), "-", "_")
+	srvName := envServerName(s.Name())
 
 	// MCP server specific naming
 	appPrefix := fmt.Sprintf("%s__", appName)                 // "MCPD__"
@@ -724,28 +746,23 @@ func (s *Server) filterEnv(env []string) []string {
 			continue // Probably a malformed entry, ignore.
 		}
 
-		key := strings.ToUpper(kv[:idx])
+		key := kv[:idx]
 		value := kv[idx+1:]
 
+		// A prefix names a server or mcpd itself, so it is read without regard to case.
+		upperKey := strings.ToUpper(key)
+
 		// Specifically for another server (drop).
-		if strings.HasPrefix(key, appPrefix) && !strings.HasPrefix(key, serverPrefix) {
+		if strings.HasPrefix(upperKey, appPrefix) && !strings.HasPrefix(upperKey, serverPrefix) {
 			continue // Ignored
 		}
 
 		// We don't allow any MCP server to be given access to mcpd application level variables.
-		if strings.HasPrefix(key, reservedAppPrefix) && !strings.HasPrefix(key, appPrefix) {
+		if strings.HasPrefix(upperKey, reservedAppPrefix) && !strings.HasPrefix(upperKey, appPrefix) {
 			continue // Ignored
 		}
 
-		// Check for cross-server references, preferring raw (unexpanded) values when available.
-		// This catches both:
-		// 1. Server config vars that reference other servers (checked via RawEnv)
-		// 2. Any env var whose value contains cross-server references
-		checkValue := value
-		if rawValue, exists := s.RawEnv[key]; exists {
-			checkValue = rawValue // Use raw value if this var came from server config
-		}
-		if containsIllegalReference(srvName, checkValue) {
+		if s.referencesAnotherServer(srvName, key, value) {
 			continue // Ignored - contains cross-server reference
 		}
 
@@ -756,29 +773,25 @@ func (s *Server) filterEnv(env []string) []string {
 	return filtered
 }
 
-// filterArgs filters the given args slice to remove any args that contain cross-server references.
-func (s *Server) filterArgs(args []string) []string {
-	if len(args) == 0 {
+// filterArgs filters the server's command-line arguments to remove any that contain cross-server
+// references. A reference is only visible before it is resolved, so the stored form decides.
+func (s *Server) filterArgs() []string {
+	if len(s.RawArgs) == 0 {
 		return []string{}
 	}
 
-	srvName := strings.ReplaceAll(strings.ToUpper(s.Name().String()), "-", "_")
-	var filtered []string
+	srvName := envServerName(s.Name())
+	args := s.Args()
 
-	for i, arg := range args {
-		// Check for cross-server references using raw (unexpanded) values when available.
-		var rawArg string
-		if i < len(s.RawArgs) {
-			rawArg = s.RawArgs[i]
-		} else {
-			rawArg = arg // Fallback to expanded value if no raw version
-		}
+	filtered := make([]string, 0, len(s.RawArgs))
 
+	// args[i] pairs with s.RawArgs[i]: Args reports one resolved value per stored value, in order.
+	for i, rawArg := range s.RawArgs {
 		if containsIllegalReference(srvName, rawArg) {
 			continue // Ignored - raw value contains cross-server reference
 		}
 
-		filtered = append(filtered, arg)
+		filtered = append(filtered, args[i])
 	}
 
 	return filtered
@@ -790,7 +803,7 @@ func (s *Server) filterVolumes(volumes []Volume) []Volume {
 		return []Volume{}
 	}
 
-	srvName := strings.ReplaceAll(strings.ToUpper(s.Name().String()), "-", "_")
+	srvName := envServerName(s.Name())
 	filtered := make([]Volume, 0, len(volumes))
 
 	for _, vol := range volumes {
@@ -808,4 +821,22 @@ func (s *Server) filterVolumes(volumes []Volume) []Volume {
 	}
 
 	return filtered
+}
+
+// referencesAnotherServer reports whether the variable named key refers to an environment variable
+// belonging to a server other than srvName, or to mcpd itself.
+//
+// A reference survives only in the stored value, because resolving one replaces it with the value it
+// names. A stored value therefore decides when the server configured one for key, and the resolved
+// value decides for a variable the server inherited.
+//
+// NOTE: A stored key must be matched exactly, because only an exact match shows that the stored value
+// produced this variable. An environment holds two names differing only by case as two variables, so a
+// key that matches a stored key without regard to case can still name an inherited variable.
+func (s *Server) referencesAnotherServer(srvName string, key string, resolved string) bool {
+	if stored, ok := s.RawEnv[key]; ok {
+		return containsIllegalReference(srvName, stored)
+	}
+
+	return containsIllegalReference(srvName, resolved)
 }
