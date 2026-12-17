@@ -43,6 +43,9 @@ type Daemon struct {
 	runtimeServers    []runtime.Server
 	pluginManager     *plugin.Manager
 
+	// draining records the servers whose client close has not finished.
+	draining drainingClients
+
 	// clientInitTimeout is the time allowed for MCP servers to initialize.
 	clientInitTimeout time.Duration
 
@@ -54,6 +57,44 @@ type Daemon struct {
 
 	// clientHealthCheckInterval is the time interval between MCP server health checks (pings).
 	clientHealthCheckInterval time.Duration
+}
+
+// drainingClients records the servers whose client close has not finished.
+// The zero value is ready to use.
+// NOTE: A server in the set may still own a running process, so a replacement must not start.
+type drainingClients struct {
+	mu    sync.Mutex
+	names map[string]struct{}
+}
+
+// add records that the client for name has started closing.
+func (c *drainingClients) add(name domain.ServerName) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	if c.names == nil {
+		c.names = make(map[string]struct{})
+	}
+
+	c.names[name.Key()] = struct{}{}
+}
+
+// has reports whether the client for name has not finished closing.
+func (c *drainingClients) has(name domain.ServerName) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	_, ok := c.names[name.Key()]
+
+	return ok
+}
+
+// remove records that the client for name has finished closing.
+func (c *drainingClients) remove(name domain.ServerName) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+
+	delete(c.names, name.Key())
 }
 
 // hclogSlogHandler routes slog records to an hclog.Logger, so components that
@@ -671,6 +712,8 @@ func (d *Daemon) closeAllClients() {
 func (d *Daemon) closeClientWithTimeout(name domain.ServerName, c client.MCPClient, timeout time.Duration) bool {
 	d.logger.Info(fmt.Sprintf("Closing client %s", name))
 
+	d.draining.add(name)
+
 	done := make(chan struct{})
 	go func() {
 		err := c.Close()
@@ -679,6 +722,7 @@ func (d *Daemon) closeClientWithTimeout(name domain.ServerName, c client.MCPClie
 			// we still log the error but only for debugging purposes.
 			d.logger.Debug("Closing client", "client", name, "error", err)
 		}
+		d.draining.remove(name)
 		close(done)
 	}()
 
@@ -793,9 +837,10 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 		if err := d.stopMCPServer(srv.Name()); err != nil {
 			d.logger.Error("Failed to stop server for restart", "server", srv.Name(), "error", err)
 			errs = append(errs, fmt.Errorf("restart-stop %s: %w", srv.Name(), err))
-			// A stop that timed out may leave the process running, so the server stays recorded
-			// and the next reload does not start a second instance beside it.
-			if !errors.Is(err, errStopTimeout) {
+			// A stop that timed out, and one whose client is still closing, may leave the process
+			// running, so the server stays recorded and the next reload does not start a second
+			// instance beside it.
+			if !errors.Is(err, errStopTimeout) && !d.draining.has(srv.Name()) {
 				failed[srv.Name().Key()] = struct{}{}
 			}
 			continue
