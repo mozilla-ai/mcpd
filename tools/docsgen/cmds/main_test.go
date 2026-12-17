@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -16,6 +17,22 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/files"
 	"github.com/mozilla-ai/mcpd/internal/flags"
 )
+
+// flagUsageLineForTest returns the generated usage line that documents the named flag.
+// It fails the test when no page line documents that flag.
+func flagUsageLineForTest(t *testing.T, content string, flagName string) string {
+	t.Helper()
+
+	prefix := "--" + flagName + " "
+	for line := range strings.Lines(content) {
+		if strings.HasPrefix(strings.TrimSpace(line), prefix) {
+			return line
+		}
+	}
+	t.Fatalf("generated page documents no flag named '%s'", flagName)
+
+	return ""
+}
 
 func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 	for _, source := range []string{
@@ -87,6 +104,9 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 				}
 				require.Contains(t, string(content), `default "~/.config/mcpd/secrets.dev.toml"`, page)
 				require.Contains(t, string(content), `default ".mcpd.toml"`, page)
+				// An absolute default for the log path would name the generating machine.
+				logPathUsage := flagUsageLineForTest(t, string(content), flags.FlagNameLogPath)
+				require.NotContains(t, logPathUsage, "(default", page)
 			}
 			for _, name := range []string{"list", "set", "clear", "remove"} {
 				content, err := os.ReadFile("docs/commands/mcpd_config_volumes_" + name + ".md")
