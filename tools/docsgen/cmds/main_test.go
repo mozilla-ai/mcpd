@@ -74,16 +74,19 @@ func TestGeneratedDocsUsePortablePaths(t *testing.T) {
 			for _, page := range pages {
 				content, err := os.ReadFile(page)
 				require.NoError(t, err)
-				require.NotContains(t, string(content), strconv.Quote(runtimePath), page)
-				require.NotContains(t, string(content), strconv.Quote(cachePath), page)
+				for _, local := range []string{runtimePath, cachePath, configEnv, logEnv} {
+					if local == "" {
+						continue
+					}
+					require.NotContains(t, string(content), strconv.Quote(local), page)
+					// A description can embed a path unquoted, so check the raw form too.
+					// Only an absolute path names a machine, so a relative override is not a leak.
+					if filepath.IsAbs(local) {
+						require.NotContains(t, string(content), local, page)
+					}
+				}
 				require.Contains(t, string(content), `default "~/.config/mcpd/secrets.dev.toml"`, page)
 				require.Contains(t, string(content), `default ".mcpd.toml"`, page)
-				if configEnv != "" {
-					require.NotContains(t, string(content), strconv.Quote(configEnv), page)
-				}
-				if logEnv != "" {
-					require.NotContains(t, string(content), strconv.Quote(logEnv), page)
-				}
 			}
 			for _, name := range []string{"list", "set", "clear", "remove"} {
 				content, err := os.ReadFile("docs/commands/mcpd_config_volumes_" + name + ".md")
