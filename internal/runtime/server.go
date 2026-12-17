@@ -348,6 +348,14 @@ func (s *Server) exportArgs(appName string, recordContractFunc func(k, v string)
 // envVarsToContract converts environment variable mappings to contract format.
 // Takes a map of env var name → placeholder reference (e.g., "API_KEY" → "${MCPD__SERVER__API_KEY}")
 // Returns a map of placeholder name → placeholder reference (e.g., "MCPD__SERVER__API_KEY" → "${MCPD__SERVER__API_KEY}")
+// envServerName returns name in the form it takes inside an environment variable name.
+//
+// NOTE: A hyphen and an underscore both become an underscore, so this form does not distinguish two
+// names that differ only by which of the two they use.
+func envServerName(name domain.ServerName) string {
+	return strings.ReplaceAll(strings.ToUpper(name.String()), "-", "_")
+}
+
 func envVarsToContract(envs map[string]string) map[string]string {
 	contract := make(map[string]string, len(envs))
 
@@ -552,13 +560,30 @@ func AggregateConfigs(
 	// leaving the other unreachable and its process unmanaged.
 	seen := make(map[string]string, len(cfg.ListServers()))
 
+	// A server resolves its own values under a prefix built from its name, so a pair sharing one
+	// prefix would each resolve the other's values.
+	seenEnvNames := make(map[string]string, len(cfg.ListServers()))
+
 	for _, s := range cfg.ListServers() {
-		key := domain.ServerName(s.Name).Key()
+		name := domain.ServerName(s.Name)
+
+		key := name.Key()
 		if first, ok := seen[key]; ok {
 			return nil, fmt.Errorf("duplicate server name '%s': already declared as '%s'", s.Name, first)
 		}
 
 		seen[key] = s.Name
+
+		envName := envServerName(name)
+		if first, ok := seenEnvNames[envName]; ok {
+			return nil, fmt.Errorf(
+				"server names '%s' and '%s' share one environment variable prefix",
+				s.Name,
+				first,
+			)
+		}
+
+		seenEnvNames[envName] = s.Name
 
 		runtimeServer := Server{
 			ServerEntry: config.ServerEntry{
@@ -704,7 +729,7 @@ func (s *Server) filterEnv(env []string) []string {
 	}
 
 	appName := "MCPD" // TODO: Fix import cycle that occurs if we use strings.ToUpper(cmd.AppName())
-	srvName := strings.ReplaceAll(strings.ToUpper(s.Name().String()), "-", "_")
+	srvName := envServerName(s.Name())
 
 	// MCP server specific naming
 	appPrefix := fmt.Sprintf("%s__", appName)                 // "MCPD__"
@@ -721,28 +746,23 @@ func (s *Server) filterEnv(env []string) []string {
 			continue // Probably a malformed entry, ignore.
 		}
 
-		key := strings.ToUpper(kv[:idx])
+		key := kv[:idx]
 		value := kv[idx+1:]
 
+		// A prefix names a server or mcpd itself, so it is read without regard to case.
+		upperKey := strings.ToUpper(key)
+
 		// Specifically for another server (drop).
-		if strings.HasPrefix(key, appPrefix) && !strings.HasPrefix(key, serverPrefix) {
+		if strings.HasPrefix(upperKey, appPrefix) && !strings.HasPrefix(upperKey, serverPrefix) {
 			continue // Ignored
 		}
 
 		// We don't allow any MCP server to be given access to mcpd application level variables.
-		if strings.HasPrefix(key, reservedAppPrefix) && !strings.HasPrefix(key, appPrefix) {
+		if strings.HasPrefix(upperKey, reservedAppPrefix) && !strings.HasPrefix(upperKey, appPrefix) {
 			continue // Ignored
 		}
 
-		// Check for cross-server references, preferring raw (unexpanded) values when available.
-		// This catches both:
-		// 1. Server config vars that reference other servers (checked via RawEnv)
-		// 2. Any env var whose value contains cross-server references
-		checkValue := value
-		if rawValue, exists := s.RawEnv[key]; exists {
-			checkValue = rawValue // Use raw value if this var came from server config
-		}
-		if containsIllegalReference(srvName, checkValue) {
+		if s.referencesAnotherServer(srvName, key, value) {
 			continue // Ignored - contains cross-server reference
 		}
 
@@ -760,7 +780,7 @@ func (s *Server) filterArgs() []string {
 		return []string{}
 	}
 
-	srvName := strings.ReplaceAll(strings.ToUpper(s.Name().String()), "-", "_")
+	srvName := envServerName(s.Name())
 	args := s.Args()
 
 	filtered := make([]string, 0, len(s.RawArgs))
@@ -783,7 +803,7 @@ func (s *Server) filterVolumes(volumes []Volume) []Volume {
 		return []Volume{}
 	}
 
-	srvName := strings.ReplaceAll(strings.ToUpper(s.Name().String()), "-", "_")
+	srvName := envServerName(s.Name())
 	filtered := make([]Volume, 0, len(volumes))
 
 	for _, vol := range volumes {
@@ -801,4 +821,22 @@ func (s *Server) filterVolumes(volumes []Volume) []Volume {
 	}
 
 	return filtered
+}
+
+// referencesAnotherServer reports whether the variable named key refers to an environment variable
+// belonging to a server other than srvName, or to mcpd itself.
+//
+// A reference survives only in the stored value, because resolving one replaces it with the value it
+// names. A stored value therefore decides when the server configured one for key, and the resolved
+// value decides for a variable the server inherited.
+//
+// NOTE: A stored key must be matched exactly, because only an exact match shows that the stored value
+// produced this variable. An environment holds two names differing only by case as two variables, so a
+// key that matches a stored key without regard to case can still name an inherited variable.
+func (s *Server) referencesAnotherServer(srvName string, key string, resolved string) bool {
+	if stored, ok := s.RawEnv[key]; ok {
+		return containsIllegalReference(srvName, stored)
+	}
+
+	return containsIllegalReference(srvName, resolved)
 }
