@@ -759,7 +759,7 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 
 	var errs []error
 
-	// Names of servers which were left not running, so they must not be recorded as current.
+	// A server keyed in this set is not running, so the reload must not record it as current.
 	failed := make(map[string]struct{})
 
 	// Stop removed servers.
