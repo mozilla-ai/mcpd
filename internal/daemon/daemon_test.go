@@ -1715,3 +1715,40 @@ func TestDaemon_ReloadServers_DoesNotRecordFailedServers(t *testing.T) {
 		})
 	}
 }
+
+// TestDaemon_ReloadServers_KeepsServerWhoseStopTimedOut pins the one stop failure that must not be
+// retried, because the server process may outlive the stop and a retry would run a second instance.
+func TestDaemon_ReloadServers_KeepsServerWhoseStopTimedOut(t *testing.T) {
+	t.Parallel()
+
+	// The runtime is unsupported, so a retry would be visible as a failed start.
+	broken := runtime.Server{
+		ServerEntry: config.ServerEntry{
+			Name:    "broken",
+			Package: "unsupported::broken@1.0.0",
+			Tools:   []string{"tool"},
+		},
+	}
+	restarted := broken
+	restarted.Package = "unsupported::broken@2.0.0"
+
+	deps, err := NewDependencies(hclog.NewNullLogger(), "localhost:8087", []runtime.Server{broken})
+	require.NoError(t, err)
+	d, err := NewDaemon(deps)
+	require.NoError(t, err)
+	d.clientShutdownTimeout = 50 * time.Millisecond
+
+	// The close outlives the shutdown timeout, so the stop reports that the process may still run.
+	d.clientManager.Add("broken", newMockMCPClientWithBehavior(500*time.Millisecond, nil), []domain.ToolName{"tool"})
+	d.healthTracker.Add("broken")
+
+	err = d.ReloadServers(context.Background(), []runtime.Server{restarted})
+	require.ErrorContains(t, err, "restart-stop broken")
+	require.ErrorContains(t, err, "failed to stop within timeout")
+	require.Equal(t, []runtime.Server{restarted}, d.runtimeServers,
+		"a server whose process may still be running must stay recorded as current")
+
+	// Reloading the same configuration must not start a replacement beside that process.
+	require.NoError(t, d.ReloadServers(context.Background(), []runtime.Server{restarted}),
+		"a reload must not attempt to start a server whose previous process may still be running")
+}

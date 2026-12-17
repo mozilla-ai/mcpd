@@ -28,6 +28,10 @@ import (
 	"github.com/mozilla-ai/mcpd/internal/runtime"
 )
 
+// errStopTimeout reports that a stop abandoned its wait before the server process exited.
+// NOTE: A caller that receives this must treat the process as possibly still running.
+var errStopTimeout = errors.New("the process may still be running")
+
 // Daemon manages MCP server lifecycles, client connections, and health monitoring.
 // It should only be created using NewDaemon to ensure proper initialization.
 type Daemon struct {
@@ -789,7 +793,11 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 		if err := d.stopMCPServer(srv.Name()); err != nil {
 			d.logger.Error("Failed to stop server for restart", "server", srv.Name(), "error", err)
 			errs = append(errs, fmt.Errorf("restart-stop %s: %w", srv.Name(), err))
-			failed[srv.Name().Key()] = struct{}{}
+			// A stop that timed out may leave the process running, so the server stays recorded
+			// and the next reload does not start a second instance beside it.
+			if !errors.Is(err, errStopTimeout) {
+				failed[srv.Name().Key()] = struct{}{}
+			}
 			continue
 		}
 
@@ -848,9 +856,10 @@ func (d *Daemon) stopMCPServer(name domain.ServerName) error {
 		)
 
 		return fmt.Errorf(
-			"server '%s' failed to stop within timeout %v - process may be leaked",
+			"server '%s' failed to stop within timeout %v: %w",
 			name,
 			d.clientShutdownTimeout,
+			errStopTimeout,
 		)
 	}
 
