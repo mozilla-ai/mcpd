@@ -43,6 +43,12 @@ type MCPClientAccessor interface {
 	// It returns a boolean to indicate whether the tools were found.
 	Tools(name domain.ServerName) ([]domain.ToolName, bool)
 
+	// ClientWithTools returns the client and the allowed tool names for the given server name, both read from
+	// the same registration. A caller that needs both must use this rather than Client followed by Tools,
+	// because the server can be replaced between two separate lookups.
+	// It returns a boolean to indicate whether the server was found.
+	ClientWithTools(name domain.ServerName) (client.MCPClient, []domain.ToolName, bool)
+
 	// UpdateTools updates the tools list for an existing server without restarting the client.
 	// Returns an error if the server is not found.
 	UpdateTools(name domain.ServerName, tools []domain.ToolName) error

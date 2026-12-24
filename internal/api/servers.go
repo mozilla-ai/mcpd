@@ -118,13 +118,12 @@ func (r *serverRoutes) handleList() (*ServersResponse, error) {
 // handleTools returns the schemas for the allowed tools that exist for a given server.
 // This always returns full tool details (Tool), which can be filtered by the transformer.
 func (r *serverRoutes) handleTools(ctx context.Context, name string) (*ToolsResponse[Tool], error) {
-	mcpClient, clientOk := r.accessor.Client(domain.ServerName(name))
-	if !clientOk {
+	mcpClient, allowedTools, ok := r.accessor.ClientWithTools(domain.ServerName(name))
+	if !ok {
 		return nil, fmt.Errorf("%w: %s", errors.ErrServerNotFound, name)
 	}
 
-	allowedTools, toolsOk := r.accessor.Tools(domain.ServerName(name))
-	if !toolsOk || len(allowedTools) == 0 {
+	if len(allowedTools) == 0 {
 		return nil, fmt.Errorf("%w: %s", errors.ErrToolsNotFound, name)
 	}
 
@@ -165,13 +164,12 @@ func (r *serverRoutes) handleToolCall(
 	tool string,
 	data map[string]any,
 ) (*ToolCallResponse, error) {
-	mcpClient, clientOk := r.accessor.Client(domain.ServerName(server))
-	if !clientOk {
+	mcpClient, allowedTools, ok := r.accessor.ClientWithTools(domain.ServerName(server))
+	if !ok {
 		return nil, fmt.Errorf("%w: %s", errors.ErrServerNotFound, server)
 	}
 
-	allowedTools, toolsOk := r.accessor.Tools(domain.ServerName(server))
-	if !toolsOk || len(allowedTools) == 0 {
+	if len(allowedTools) == 0 {
 		return nil, fmt.Errorf("%w: %s", errors.ErrToolsNotFound, server)
 	}
 

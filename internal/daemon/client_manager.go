@@ -66,6 +66,19 @@ func (cm *ClientManager) Client(name domain.ServerName) (client.MCPClient, bool)
 	return entry.client, ok
 }
 
+// ClientWithTools returns the client and a copy of the allowed tool names for the given server.
+// Both are read under one lock, so they always belong to the same registration.
+// It returns a boolean to indicate whether the server was found.
+// This method is safe for concurrent use.
+func (cm *ClientManager) ClientWithTools(name domain.ServerName) (client.MCPClient, []domain.ToolName, bool) {
+	cm.mu.RLock()
+	defer cm.mu.RUnlock()
+
+	entry, ok := cm.servers[name.Key()]
+
+	return entry.client, slices.Clone(entry.tools), ok
+}
+
 // List returns all known server names, each as it was configured.
 // This method is safe for concurrent use.
 func (cm *ClientManager) List() []domain.ServerName {

@@ -26,6 +26,12 @@ func (m *mockClientManager) Tools(name domain.ServerName) ([]domain.ToolName, bo
 	return nil, false
 }
 
+func (m *mockClientManager) ClientWithTools(
+	name domain.ServerName,
+) (client.MCPClient, []domain.ToolName, bool) {
+	return nil, nil, false
+}
+
 func (m *mockClientManager) List() []domain.ServerName {
 	return nil
 }
