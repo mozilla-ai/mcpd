@@ -40,7 +40,9 @@ type Daemon struct {
 	clientManager     contracts.MCPClientAccessor
 	healthTracker     contracts.MCPHealthMonitor
 	supportedRuntimes map[runtime.Runtime]struct{}
+	runtimeServersMu  sync.RWMutex
 	runtimeServers    []runtime.Server
+	reloadMu          sync.Mutex
 	pluginManager     *plugin.Manager
 
 	// draining records the servers whose client close has not finished.
@@ -242,7 +244,7 @@ func NewDaemon(deps Dependencies, opt ...Option) (*Daemon, error) {
 		healthTracker:             healthTracker,
 		apiServer:                 apiServer,
 		supportedRuntimes:         runtime.DefaultSupportedRuntimes(),
-		runtimeServers:            deps.RuntimeServers,
+		runtimeServers:            slices.Clone(deps.RuntimeServers),
 		pluginManager:             pluginManager,
 		clientInitTimeout:         opts.ClientInitTimeout,
 		clientShutdownTimeout:     opts.ClientShutdownTimeout,
@@ -273,18 +275,35 @@ func (d *Daemon) StartAndManage(ctx context.Context) error {
 	return runGroup.Wait()
 }
 
+// getRuntimeServers returns a snapshot of the daemon's current runtime servers.
+func (d *Daemon) getRuntimeServers() []runtime.Server {
+	d.runtimeServersMu.RLock()
+	defer d.runtimeServersMu.RUnlock()
+
+	return slices.Clone(d.runtimeServers)
+}
+
+// setRuntimeServers atomically replaces the daemon's stored runtime servers.
+func (d *Daemon) setRuntimeServers(servers []runtime.Server) {
+	d.runtimeServersMu.Lock()
+	defer d.runtimeServersMu.Unlock()
+
+	d.runtimeServers = slices.Clone(servers)
+}
+
 // startMCPServers launches every runtime server concurrently.
 // It returns a combined error containing one entry per failed launch
 // (nil if all servers start successfully).
 func (d *Daemon) startMCPServers(ctx context.Context) error {
-	errs := make([]error, 0, len(d.runtimeServers))
+	servers := d.getRuntimeServers()
+	errs := make([]error, 0, len(servers))
 	var mu sync.Mutex
 
 	// NOTE: This join must not derive a context. startMCPServer hands the context it
 	// receives to goroutines that outlive startup, and a derived one is canceled here.
 	var wg sync.WaitGroup
 
-	for _, s := range d.runtimeServers {
+	for _, s := range servers {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -761,7 +780,10 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 		return fmt.Errorf("server validation failed: %w", validateErrs)
 	}
 
-	existing := serversByNameKey(d.runtimeServers)
+	d.reloadMu.Lock()
+	defer d.reloadMu.Unlock()
+
+	existing := serversByNameKey(d.getRuntimeServers())
 	incoming := serversByNameKey(newServers)
 
 	// Categorize changes.
@@ -865,10 +887,11 @@ func (d *Daemon) ReloadServers(ctx context.Context, newServers []runtime.Server)
 
 	// Update stored runtime servers after reload (even if some operations failed).
 	// Failed servers are left out, so the next reload treats them as new and tries to start them again.
-	d.runtimeServers = slices.DeleteFunc(slices.Clone(newServers), func(srv runtime.Server) bool {
+	updated := slices.DeleteFunc(slices.Clone(newServers), func(srv runtime.Server) bool {
 		_, ok := failed[srv.Name().Key()]
 		return ok
 	})
+	d.setRuntimeServers(updated)
 
 	if len(errs) > 0 {
 		d.logger.Error("Server reload completed with errors", "error_count", len(errs))

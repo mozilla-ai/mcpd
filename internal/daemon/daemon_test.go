@@ -1833,3 +1833,69 @@ func TestDaemon_ReloadServers_RetriesServerWhoseCloseFinished(t *testing.T) {
 	require.ErrorContains(t, err, "add broken",
 		"a server whose close finished must be retried")
 }
+
+// TestDaemon_StartMCPServersAndReloadConcurrent exercises startMCPServers and ReloadServers
+// running concurrently on separate goroutines (as happens when SIGHUP arrives during startup),
+// verifying that reading and replacing d.runtimeServers is synchronized and data-race-free.
+func TestDaemon_StartMCPServersAndReloadConcurrent(t *testing.T) {
+	t.Parallel()
+
+	initial := []runtime.Server{
+		{
+			ServerEntry: config.ServerEntry{
+				Name:    "srv-a",
+				Package: "unsupported::srv-a@1.0.0",
+				Tools:   []string{"tool-a"},
+			},
+		},
+		{
+			ServerEntry: config.ServerEntry{
+				Name:    "srv-b",
+				Package: "unsupported::srv-b@1.0.0",
+				Tools:   []string{"tool-b"},
+			},
+		},
+	}
+	reloaded := []runtime.Server{
+		{
+			ServerEntry: config.ServerEntry{
+				Name:    "srv-a",
+				Package: "unsupported::srv-a@1.0.0",
+				Tools:   []string{"tool-a"},
+			},
+		},
+	}
+
+	deps, err := NewDependencies(hclog.NewNullLogger(), "localhost:8091", initial)
+	require.NoError(t, err)
+	d, err := NewDaemon(deps)
+	require.NoError(t, err)
+
+	const iterations = 25
+	var wg sync.WaitGroup
+	wg.Add(2)
+
+	go func() {
+		defer wg.Done()
+		for range iterations {
+			_ = d.startMCPServers(context.Background())
+		}
+	}()
+
+	go func() {
+		defer wg.Done()
+		for i := range iterations {
+			if i%2 == 0 {
+				_ = d.ReloadServers(context.Background(), reloaded)
+			} else {
+				_ = d.ReloadServers(context.Background(), initial)
+			}
+		}
+	}()
+
+	wg.Wait()
+
+	// Final state must still be readable cleanly through the synchronized accessor.
+	final := d.getRuntimeServers()
+	require.NotNil(t, final)
+}
