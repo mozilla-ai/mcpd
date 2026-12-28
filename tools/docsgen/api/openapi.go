@@ -42,6 +42,10 @@ func (s *stubClientManager) Add(domain.ServerName, client.MCPClient, []domain.To
 func (s *stubClientManager) Client(domain.ServerName) (client.MCPClient, bool) {
 	return nil, false
 }
+
+func (s *stubClientManager) ClientWithTools(domain.ServerName) (client.MCPClient, []domain.ToolName, bool) {
+	return nil, nil, false
+}
 func (s *stubClientManager) List() []domain.ServerName { return nil }
 func (s *stubClientManager) Remove(domain.ServerName)  {}
 func (s *stubClientManager) Tools(domain.ServerName) ([]domain.ToolName, bool) {

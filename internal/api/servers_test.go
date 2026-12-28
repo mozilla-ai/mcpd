@@ -48,6 +48,14 @@ func (m *mockMCPClientAccessor) Tools(name domain.ServerName) ([]domain.ToolName
 	return tools, ok
 }
 
+func (m *mockMCPClientAccessor) ClientWithTools(
+	name domain.ServerName,
+) (client.MCPClient, []domain.ToolName, bool) {
+	c, ok := m.clients[name.Key()]
+
+	return c, m.tools[name.Key()], ok
+}
+
 func (m *mockMCPClientAccessor) List() []domain.ServerName {
 	names := make([]domain.ServerName, 0, len(m.names))
 	for _, name := range m.names {
@@ -70,6 +78,44 @@ func (m *mockMCPClientAccessor) Remove(name domain.ServerName) {
 	delete(m.clients, name.Key())
 	delete(m.names, name.Key())
 	delete(m.tools, name.Key())
+}
+
+// reloadingAccessor replaces a server's registration straight after the first lookup of that server, which
+// is the point where a configuration reload can run between two separate lookups.
+type reloadingAccessor struct {
+	*mockMCPClientAccessor
+
+	reload   func()
+	reloaded bool
+}
+
+func (a *reloadingAccessor) Client(name domain.ServerName) (client.MCPClient, bool) {
+	defer a.reloadOnce()
+
+	return a.mockMCPClientAccessor.Client(name)
+}
+
+func (a *reloadingAccessor) Tools(name domain.ServerName) ([]domain.ToolName, bool) {
+	defer a.reloadOnce()
+
+	return a.mockMCPClientAccessor.Tools(name)
+}
+
+func (a *reloadingAccessor) ClientWithTools(
+	name domain.ServerName,
+) (client.MCPClient, []domain.ToolName, bool) {
+	defer a.reloadOnce()
+
+	return a.mockMCPClientAccessor.ClientWithTools(name)
+}
+
+func (a *reloadingAccessor) reloadOnce() {
+	if a.reloaded {
+		return
+	}
+
+	a.reloaded = true
+	a.reload()
 }
 
 // mockMCPClient implements the client.MCPClient interface for testing.
@@ -399,6 +445,28 @@ func TestHandleTools_ServerNotFound(t *testing.T) {
 	require.ErrorIs(t, err, errors.ErrServerNotFound)
 }
 
+func TestHandleToolCall_NoTools(t *testing.T) {
+	t.Parallel()
+
+	accessor := newMockMCPClientAccessor()
+	mockClient := &mockMCPClient{}
+
+	// Add server with no tools.
+	accessor.Add("testserver", mockClient, []domain.ToolName{})
+
+	result, err := newServerRoutes(accessor, RouteOptions{}).handleToolCall(
+		context.Background(),
+		"testserver",
+		"gettime",
+		map[string]any{},
+	)
+	require.Error(t, err)
+	require.Nil(t, result)
+
+	require.ErrorIs(t, err, errors.ErrToolsNotFound)
+	require.Empty(t, mockClient.calledToolName)
+}
+
 func TestHandleTools_NoTools(t *testing.T) {
 	t.Parallel()
 
@@ -479,4 +547,87 @@ func TestHandleToolCall_RefusesAnAllowListEntryThatNamesNoTool(t *testing.T) {
 
 	require.ErrorIs(t, err, errors.ErrToolForbidden)
 	require.Empty(t, mockClient.calledToolName)
+}
+
+// newReloadingAccessor returns an accessor whose "testserver" allows only "old_tool" on the old client, and
+// is replaced by a registration that allows only "new_tool" on the new client after the first lookup.
+func newReloadingAccessor(oldClient *mockMCPClient, newClient *mockMCPClient) *reloadingAccessor {
+	accessor := newMockMCPClientAccessor()
+	accessor.Add("testserver", oldClient, []domain.ToolName{"old_tool"})
+
+	return &reloadingAccessor{
+		mockMCPClientAccessor: accessor,
+		reload: func() {
+			accessor.Remove("testserver")
+			accessor.Add("testserver", newClient, []domain.ToolName{"new_tool"})
+		},
+	}
+}
+
+// TestHandleToolCall_ReloadDuringLookup pins that a call is authorised against the allow list that was
+// registered with the client it is sent to, even when a reload replaces both during the lookup.
+func TestHandleToolCall_ReloadDuringLookup(t *testing.T) {
+	t.Parallel()
+
+	callResult := &mcp.CallToolResult{
+		Content: []mcp.Content{mcp.TextContent{Text: "Tool executed successfully"}},
+	}
+
+	t.Run("a tool only the new registration allows is not sent to the old client", func(t *testing.T) {
+		t.Parallel()
+
+		oldClient := &mockMCPClient{callToolResult: callResult}
+		newClient := &mockMCPClient{callToolResult: callResult}
+		accessor := newReloadingAccessor(oldClient, newClient)
+
+		_, err := newServerRoutes(accessor, RouteOptions{}).handleToolCall(
+			context.Background(),
+			"testserver",
+			"new_tool",
+			map[string]any{},
+		)
+
+		require.True(t, accessor.reloaded)
+		require.ErrorIs(t, err, errors.ErrToolForbidden)
+		require.Empty(t, oldClient.calledToolName)
+		require.Empty(t, newClient.calledToolName)
+	})
+
+	t.Run("a tool the old registration allows is sent to the old client", func(t *testing.T) {
+		t.Parallel()
+
+		oldClient := &mockMCPClient{callToolResult: callResult}
+		newClient := &mockMCPClient{callToolResult: callResult}
+		accessor := newReloadingAccessor(oldClient, newClient)
+
+		_, err := newServerRoutes(accessor, RouteOptions{}).handleToolCall(
+			context.Background(),
+			"testserver",
+			"old_tool",
+			map[string]any{},
+		)
+
+		require.True(t, accessor.reloaded)
+		require.NoError(t, err)
+		require.Equal(t, "old_tool", oldClient.calledToolName)
+		require.Empty(t, newClient.calledToolName)
+	})
+}
+
+// TestHandleTools_ReloadDuringLookup pins that the tools a client reports are filtered by the allow list
+// that was registered with that client.
+func TestHandleTools_ReloadDuringLookup(t *testing.T) {
+	t.Parallel()
+
+	oldClient := &mockMCPClient{
+		listToolsResult: &mcp.ListToolsResult{Tools: []mcp.Tool{{Name: "old_tool"}, {Name: "new_tool"}}},
+	}
+	accessor := newReloadingAccessor(oldClient, &mockMCPClient{})
+
+	result, err := newServerRoutes(accessor, RouteOptions{}).handleTools(context.Background(), "testserver")
+
+	require.True(t, accessor.reloaded)
+	require.NoError(t, err)
+	require.Len(t, result.Body.Tools, 1)
+	require.Equal(t, "old_tool", result.Body.Tools[0].Name)
 }

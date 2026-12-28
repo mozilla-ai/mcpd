@@ -376,3 +376,106 @@ func TestClientManager_Tools_DoesNotShareStoredState(t *testing.T) {
 	require.True(t, ok)
 	require.Equal(t, []domain.ToolName{"read_note"}, second)
 }
+
+func TestClientManager_ClientWithTools(t *testing.T) {
+	t.Parallel()
+
+	t.Run("returns both values for any case of the name", func(t *testing.T) {
+		t.Parallel()
+
+		cm := NewClientManager()
+		c := &mockMCPClient{}
+		cm.Add("GitHub", c, []domain.ToolName{"createRepository"})
+
+		got, tools, ok := cm.ClientWithTools(" GITHUB ")
+		require.True(t, ok)
+		require.Same(t, c, got)
+		require.Equal(t, []domain.ToolName{"createRepository"}, tools)
+	})
+
+	t.Run("reports an unknown server", func(t *testing.T) {
+		t.Parallel()
+
+		got, tools, ok := NewClientManager().ClientWithTools("absent")
+		require.False(t, ok)
+		require.Nil(t, got)
+		require.Nil(t, tools)
+	})
+
+	t.Run("finds a server that allows no tools", func(t *testing.T) {
+		t.Parallel()
+
+		cm := NewClientManager()
+		c := &mockMCPClient{}
+		cm.Add("notes", c, []domain.ToolName{})
+
+		got, tools, ok := cm.ClientWithTools("notes")
+		require.True(t, ok)
+		require.Same(t, c, got)
+		require.Empty(t, tools)
+	})
+
+	t.Run("does not share the stored allow list", func(t *testing.T) {
+		t.Parallel()
+
+		cm := NewClientManager()
+		cm.Add("notes", &mockMCPClient{}, []domain.ToolName{"read_note"})
+
+		_, first, ok := cm.ClientWithTools("notes")
+		require.True(t, ok)
+		first[0] = "write_note"
+
+		_, second, ok := cm.ClientWithTools("notes")
+		require.True(t, ok)
+		require.Equal(t, []domain.ToolName{"read_note"}, second)
+	})
+}
+
+// TestClientManager_ClientWithTools_ConsistentDuringReplacement pins that the client and the tools always
+// come from the same registration while another goroutine keeps replacing it.
+func TestClientManager_ClientWithTools_ConsistentDuringReplacement(t *testing.T) {
+	t.Parallel()
+
+	const iterations = 2000
+
+	cm := NewClientManager()
+	name := domain.ServerName("server")
+	// NOTE: These clients must not be mockMCPClient, because pointers to a zero-size type can be equal.
+	clients := []*mockMCPClientWithBehavior{
+		newMockMCPClientWithBehavior(0, nil),
+		newMockMCPClientWithBehavior(0, nil),
+	}
+	tools := [][]domain.ToolName{{"first"}, {"second"}}
+	cm.Add(name, clients[0], tools[0])
+
+	var wg sync.WaitGroup
+	started := make(chan struct{})
+	done := make(chan struct{})
+	wg.Go(func() {
+		close(started)
+		for i := 0; ; i++ {
+			select {
+			case <-done:
+				return
+			default:
+				cm.Add(name, clients[i%2], tools[i%2])
+			}
+		}
+	})
+	defer func() {
+		close(done)
+		wg.Wait()
+	}()
+	<-started
+
+	for range iterations {
+		c, got, ok := cm.ClientWithTools(name)
+		require.True(t, ok)
+
+		want := tools[0]
+		if c == clients[1] {
+			want = tools[1]
+		}
+		require.Equal(t, want, got)
+	}
+}
