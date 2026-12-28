@@ -449,11 +449,24 @@ func TestClientManager_ClientWithTools_ConsistentDuringReplacement(t *testing.T)
 	cm.Add(name, clients[0], tools[0])
 
 	var wg sync.WaitGroup
+	started := make(chan struct{})
+	done := make(chan struct{})
 	wg.Go(func() {
-		for i := range iterations {
-			cm.Add(name, clients[i%2], tools[i%2])
+		close(started)
+		for i := 0; ; i++ {
+			select {
+			case <-done:
+				return
+			default:
+				cm.Add(name, clients[i%2], tools[i%2])
+			}
 		}
 	})
+	defer func() {
+		close(done)
+		wg.Wait()
+	}()
+	<-started
 
 	for range iterations {
 		c, got, ok := cm.ClientWithTools(name)
@@ -465,6 +478,4 @@ func TestClientManager_ClientWithTools_ConsistentDuringReplacement(t *testing.T)
 		}
 		require.Equal(t, want, got)
 	}
-
-	wg.Wait()
 }
